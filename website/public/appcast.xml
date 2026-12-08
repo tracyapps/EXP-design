@@ -8,6 +8,15 @@
     <channel>
         <title>EXP [design]</title>
         <item>
+            <title>2.9.1</title>
+            <pubDate>Mon, 07 Dec 2026 18:25:45 -0600</pubDate>
+            <sparkle:version>21</sparkle:version>
+            <sparkle:shortVersionString>2.9.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://expdesign.app/EXP-design-v2.9.1.html</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/tracyapps/EXP-design/releases/download/v2.9.1/EXP-design-v2.9.1.zip" length="14031286" type="application/octet-stream" sparkle:edSignature="BzQEDvaPQCHU2yLurxWJEl3goSqBHqn4IGlFQuZYc5sV8X6rxZQEXNvmPnDaHgUUnzrPZJecyY4TsU2RsEHtDg=="/>
+        </item>
+        <item>
             <title>2.9</title>
             <pubDate>Wed, 25 Nov 2026 21:42:11 -0600</pubDate>
             <sparkle:version>20</sparkle:version>
