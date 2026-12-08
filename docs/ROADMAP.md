@@ -3711,6 +3711,15 @@ font import → Phase 9, shadows → Phase 10._
 
 ## Progress Log
 
+- **2026-12-07 — close EXP [design] v2.9.1/build 21.**
+  The owner confirmed that the in-app update from v2.9 to v2.9.1 succeeded.
+  The release checklist is complete.
+
+- **2026-12-07 — publish EXP [design] v2.9.1/build 21.**
+  The signed GitHub ZIP matches the owner’s notarized Xcode export. The public
+  ZIP passed signature verification, and the live Sparkle feed serves build 21
+  with all seven previous entries intact.
+
 - **2026-12-07 — prepare EXP [design] v2.9.1/build 21.**
   The owner verified first-click color controls, duplication, layer stepping,
   large-document performance, file-backed image export, and SVG clipping.
