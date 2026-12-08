@@ -20,6 +20,7 @@ enum CodePenPrefillError: LocalizedError {
     case artboardNotFound
     case missingSemanticArtifact
     case payloadTooLarge(Int)
+    case inlineImagesTooLarge
     case invalidPayload
 
     var errorDescription: String? {
@@ -29,7 +30,9 @@ enum CodePenPrefillError: LocalizedError {
         case .missingSemanticArtifact:
             return "EXP could not generate semantic HTML and CSS for that artboard."
         case .payloadTooLarge(let bytes):
-            return "The generated CodePen payload is \(bytes / 1_024) KB, above EXP’s 4 MB safety boundary. Export Semantic HTML instead."
+            return "The generated CodePen payload is \(bytes / 1_024) KiB. EXP’s prefill limit is 4 MiB. Use Export Semantic HTML to save a local copy."
+        case .inlineImagesTooLarge:
+            return "The artboard’s embedded images exceed EXP’s 4 MiB limit for CodePen. Use Export Semantic HTML to save a local copy, or use smaller images in a copy of the artboard."
         case .invalidPayload:
             return "EXP could not encode the CodePen prefill payload."
         }
@@ -44,12 +47,25 @@ struct CodePenPrefillExporter {
 
     let document: Document
 
-    func makePackage(artboardID: UUID) throws -> CodePenPrefillPackage {
+    func makePackage(artboardID: UUID, images: WebExportImages.Mode = .optimize) throws -> CodePenPrefillPackage {
         guard let artboard = document.allArtboards.first(where: { $0.id == artboardID }) else {
             throw CodePenPrefillError.artboardNotFound
         }
-        let bundle = SemanticHTMLExporter(document: document)
-            .makeBundle(artboardIDs: Set([artboardID]))
+        let exporter = SemanticHTMLExporter(document: document)
+        let imageOutput = SemanticHTMLImageOutput.inline(maximumBytes: Self.maximumPayloadBytes)
+        let imageMode: WebExportImages.Mode
+        if case .optimize = images {
+            let requests = exporter.imageRequests(artboardIDs: [artboardID], imageOutput: imageOutput)
+            imageMode = .prepared(WebExportImages.prepare(requests,
+                                                          codePenLimit: Self.maximumPayloadBytes))
+        } else {
+            imageMode = images
+        }
+        let bundle = exporter
+            .makeBundle(artboardIDs: [artboardID], imageOutput: imageOutput, images: imageMode)
+        guard bundle.inlineImageBytesOverBudget == nil else {
+            throw CodePenPrefillError.inlineImagesTooLarge
+        }
         guard let htmlArtifact = bundle.artifacts.first(where: {
                   $0.role == "semantic-html"
               }),

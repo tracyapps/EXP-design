@@ -237,7 +237,7 @@ final class CanvasNSView: NSView {
         // a stop is addressed by its own id because `sortedStops` reorders.
         case gradientEnd(id: UUID, movingStart: Bool)
         case radialY(id: UUID)
-        case gradientStop(id: UUID, stopID: UUID)
+        case gradientStop(id: UUID, stopID: UUID, press: CGPoint?, grabOffset: CGPoint)
         case meshPoint(id: UUID, pointID: UUID, axis: MeshHandleAxis)
         case marquee(startView: CGPoint, additive: Bool)
         // node tool: box-select points of the path currently being edited.
@@ -248,7 +248,7 @@ final class CanvasNSView: NSView {
 
     private var dragMode: DragMode = .none
     private var dragBaseline: Document?
-    /// Option-drag-duplicate state for the CURRENT `.nodes` gesture (BUG-025).
+    /// Option-drag state for the current layer or artboard gesture (BUG-025).
     /// `dragCopyActive` is whether copies are materialized right now;
     /// `dragCopySourceSelection` is the selection as it stood at mouseDown, so the
     /// gesture can flip back to moving the originals when Option is released.
@@ -326,9 +326,6 @@ final class CanvasNSView: NSView {
     /// Offset of each baselined node from the selection space's origin to its own
     /// parent's, so the transform can convert its result back to parent-local on write.
     private var selectionDragOffsets: [UUID: CGPoint] = [:]
-    /// FEAT-045: the stop a mouse-DOWN landed on. If the mouse comes up without a
-    /// drag it was a click, and a click opens that stop's editor.
-    private var gradientStopClickCandidate: UUID?
     /// The live gradient-stop editor popover, so a second click closes rather than
     /// stacking another one.
     private var gradientStopPopover: NSPopover?
@@ -662,7 +659,6 @@ final class CanvasNSView: NSView {
         commitTextEditing(keepNodeSelected: false)
         lastActivePageID = resolved
         lastPersistedCamera = nil
-        panZoomBlitActive = false
         panZoomSnapshot = nil
         guard didInitialFit, bounds.width > 1, bounds.height > 1 else { return }
         app.zoom = 1
@@ -2960,6 +2956,10 @@ final class CanvasNSView: NSView {
             // Hit the instance's RESOLVED box (re-hugged for its overrides).
             let size = document?.model.resolvedSize(of: inst) ?? frame.size
             return CGRect(origin: frame.origin, size: size).contains(docPoint)
+        case .image(let image):
+            guard frame.contains(docPoint) else { return false }
+            return imageHitMasks.object(forKey: imageHitMaskKey(image, nodeID: node.id) as NSString)?.value
+                .contains(docPoint, in: frame, flipH: node.flipH, flipV: node.flipV) ?? true
         default:
             return frame.contains(docPoint)
         }
@@ -2970,14 +2970,9 @@ final class CanvasNSView: NSView {
         let old = app.zoom
         let new = app.clampZoom(old * factor)
         guard new != old else { return }
-        beginPanZoomInteraction()
         let docX = (anchor.x - app.panOffset.x) / old
         let docY = (anchor.y - app.panOffset.y) / old
-        app.zoom = new
-        app.panOffset = CGPoint(x: anchor.x - docX * new, y: anchor.y - docY * new)
-        scheduleCameraPersistenceIfReady()
-        suppressBlurDuringInteraction()
-        needsDisplay = true
+        moveCamera(zoom: new, pan: CGPoint(x: anchor.x - docX * new, y: anchor.y - docY * new))
     }
 
     private var viewCenter: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
@@ -3541,6 +3536,7 @@ final class CanvasNSView: NSView {
     /// `line(t)` is a hit on the gradient line itself, `t` being the position along
     /// it — that is where a click ADDS a stop (FEAT-045).
     enum GradientHandleHit: Equatable { case start, end, radialY, stop(UUID), line(CGFloat) }
+    private static let gradientStopDragThreshold: CGFloat = 3
 
     /// Both gradient kinds share stop selection, commands and the live editor.
     private func editableGradientFill(of node: Node) -> GradientFill? {
@@ -3557,7 +3553,8 @@ final class CanvasNSView: NSView {
     }
 
     private func setGradientFill(_ g: GradientFill, on id: UUID) {
-        updateNode(id) { n in
+        // Changing a fill does not change layout geometry.
+        updateNodeLive(id) { n in
             switch n.content {
             case .rectangle(var s): s.fill = .gradient(g); n.content = .rectangle(s)
             case .ellipse(var s):   s.fill = .gradient(g); n.content = .ellipse(s)
@@ -3711,8 +3708,8 @@ final class CanvasNSView: NSView {
         CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
     }
 
-    /// Ends win over stops, stops win over the bare line — a stop at 0 or 1 sits
-    /// underneath an end, and every stop sits on the line.
+    /// The closest handle wins before the bare line. On an exact tie, prefer
+    /// the direction handles and then the selected stop among coincident stops.
     ///
     /// The LINE is deliberately hit-testable along its whole length, INCLUDING where
     /// it crosses a hole in the shape or empty space beyond the ink. It is chrome for
@@ -3720,20 +3717,29 @@ final class CanvasNSView: NSView {
     /// fall through and deselect what you are editing (owner requirement 2026-08-19).
     private func hitTestGradientHandle(atViewPoint p: CGPoint) -> (id: UUID, hit: GradientHandleHit)? {
         guard let h = gradientHandleLine() else { return nil }
-        func near(_ c: CGPoint) -> Bool {
-            hypot(p.x - c.x, p.y - c.y) <= handleGrab * 0.6
+        var best: GradientHandleHit?
+        var bestDistance = CGFloat.infinity
+        func consider(_ target: GradientHandleHit, at center: CGPoint) {
+            let distance = hypot(p.x - center.x, p.y - center.y)
+            if distance <= handleGrab * 0.6, distance < bestDistance {
+                best = target
+                bestDistance = distance
+            }
         }
+        consider(.start, at: h.start)
+        consider(.end, at: h.end)
         if h.gradient.kind == .radial {
             let radial = h.gradient.radialGeometry(in: gradientControlRect(h.node))
             let yHandle = gradientUnitToView(radial.unitPoint(CGPoint(x: 0,y: 1),in: gradientControlRect(h.node).size),h.node,chain: h.chain)
-            if near(yHandle),hypot(p.x-yHandle.x,p.y-yHandle.y) < min(hypot(p.x-h.start.x,p.y-h.start.y),hypot(p.x-h.end.x,p.y-h.end.y)) { return (h.id,.radialY) }
+            consider(.radialY, at: yHandle)
         }
-        if near(h.start) { return (h.id, .start) }
-        if near(h.end)   { return (h.id, .end) }
-        for stop in h.gradient.sortedStops
-        where near(Self.lerp(h.start, h.end, CGFloat(stop.position))) {
-            return (h.id, .stop(stop.id))
+        if let selected = h.gradient.stops.first(where: { $0.id == app?.selectedGradientStopID }) {
+            consider(.stop(selected.id), at: Self.lerp(h.start, h.end, CGFloat(selected.position)))
         }
+        for stop in h.gradient.stops {
+            consider(.stop(stop.id), at: Self.lerp(h.start, h.end, CGFloat(stop.position)))
+        }
+        if let best { return (h.id, best) }
         // Distance to the SEGMENT (not the infinite line), so the grab region stops
         // at the ends rather than running off across the canvas.
         let vx = h.end.x - h.start.x, vy = h.end.y - h.start.y
@@ -4218,19 +4224,6 @@ final class CanvasNSView: NSView {
             }
         }
         return false
-    }
-
-    /// Apply `transform` to EVERY array in the tree (top-level + each group's
-    /// children) that contains at least one selected id — so z-order ops reorder
-    /// within whichever parent each selection lives in.
-    private static func reorderInParents(_ selected: Set<UUID>, in nodes: inout [Node], _ transform: (inout [Node]) -> Void) {
-        if nodes.contains(where: { selected.contains($0.id) }) { transform(&nodes) }
-        for j in nodes.indices {
-            if case .group(var kids) = nodes[j].content {
-                reorderInParents(selected, in: &kids, transform)
-                nodes[j].content = .group(children: kids)
-            }
-        }
     }
 
     /// Remove the nodes with these ids anywhere in the tree (recursing into groups).
@@ -4746,43 +4739,43 @@ final class CanvasNSView: NSView {
     // MARK: Pan/zoom bitmap blit
     //
     // During a live pan/zoom gesture the scene doesn't change — only the view
-    // transform does. Re-rendering every visible node per tick is what made
-    // heavy documents feel klunky. Instead: on the FIRST tick of a gesture we
-    // render the scene once into a bitmap, then every subsequent tick just
-    // blits that bitmap translated/scaled (near-zero cost). ~120ms after the
-    // last tick a full-quality vector render "settles" back in — the same
-    // catch-up pattern the background-blur path uses. Rulers are excluded from
-    // the snapshot and drawn live on top so they never smear.
-    private var panZoomSnapshot: CGImage?
-    private var panZoomSnapshotZoom: CGFloat = 1
-    private var panZoomSnapshotPan: CGPoint = .zero
-    private var panZoomSnapshotSize: CGSize = .zero     // snapshot region size (points)
-    private var panZoomSnapshotOrigin: CGPoint = .zero  // region origin in capture view space
+    // transform does. Paint the first response directly, then use a translated
+    // bitmap on later ticks while it covers the view. Settle back to a live
+    // frame when the gesture stops. Rulers stay live throughout.
+    private struct PanZoomSnapshot {
+        let image: CGImage
+        let region: CGRect
+        let zoom: CGFloat
+        let pan: CGPoint
+        let revision: CanvasTreeReadKey?
+
+        static func projectedRegion(_ region: CGRect, scale: CGFloat, fromPan: CGPoint, toPan: CGPoint) -> CGRect {
+            CGRect(x: toPan.x + (region.minX - fromPan.x) * scale,
+                   y: toPan.y + (region.minY - fromPan.y) * scale,
+                   width: region.width * scale, height: region.height * scale)
+        }
+    }
+    private var panZoomSnapshot: PanZoomSnapshot?
     /// Snapshot halo: capture this fraction of the viewport EXTRA on every side,
     /// so panning reveals real pre-rendered content instead of blank background.
     /// User-tunable via Settings ▸ Canvas ▸ Performance (speed 0.15 / balanced
     /// 0.25 / detail 0.40 — bigger halo, fewer blank-edge recaptures).
     private var blitHaloFraction: CGFloat { app?.performanceMode.panHaloFraction ?? 0.25 }
-    private var panZoomBlitActive = false
     private var panZoomSettleTimer: Timer?
-    /// Safety valve: progressively reduce capture work when it blows the budget
-    /// (below), then stop trying if even the reduced capture is still too slow —
-    /// a laggy-but-live gesture beats a beach ball.
+    private var panZoomHasDrawnLiveFrame = false
     private var panZoomBlitDisabled = false
-    // 0.4s: the halo makes captures ~2.25× a plain frame, and first-appearance
-    // image mip decodes can spike one capture; the valve is for pathology only.
-    private static let blitCaptureBudget: CFAbsoluteTime = 0.4   // seconds
-    /// A slow halo capture permanently moves this canvas to viewport-only
-    /// captures. Do not automatically retry the halo after a fast viewport
-    /// capture: doing so caused an endless slow-halo / fast-viewport cycle in
-    /// large documents, with a multi-second hitch returning every gesture.
+    private static let panZoomCaptureBudget: CFAbsoluteTime = 0.05
+    private static let panZoomMaximumCapturePixels: CGFloat = 8_000_000
+    private static let dragCaptureBudget: CFAbsoluteTime = 0.4
+    /// A slow halo moves this canvas to viewport-only captures. A pan cannot
+    /// reuse a viewport-only bitmap once it exposes new content.
     private var panZoomUsesHalo = true
     /// PERF-TODO T1: the pan/zoom sensitivity check can walk the whole visible
     /// scene and resolve component instances. Cache only the "no sensitive
     /// content exists anywhere in this scope" result; when sensitive content does
     /// exist, keep the existing precise viewport check so blit on/off decisions
     /// stay identical as the camera pans.
-    private var panZoomAllClearCache: (generation: Int, isAllClear: Bool)?
+    private var panZoomAllClearCache: (revision: CanvasTreeReadKey, isAllClear: Bool)?
 
     /// Some decorative fonts contain hundreds or thousands of outline commands
     /// per glyph. TextKit's normal screen path handles those acceptably once the
@@ -4808,75 +4801,66 @@ final class CanvasNSView: NSView {
     /// chooses live interaction; settled rendering and export remain unchanged.
     private static let expensivePathAnchorLimit = 400
 
-    /// Call at every pan/zoom tick, BEFORE mutating `app.zoom`/`app.panOffset`,
-    /// so a first-tick capture renders exactly what's already on screen.
-    private func beginPanZoomInteraction() {
-        guard let app, !panZoomBlitDisabled else { return }
-        if panZoomSensitivityCached() {
-            // Gradients and shadows currently shift when flattened into the
-            // temporary gesture bitmap. Highly detailed font outlines can make
-            // that same capture path block for seconds. Favor fidelity/responsiveness
-            // for those documents and render live per tick.
-            panZoomBlitActive = false
-            panZoomSnapshot = nil
-            panZoomSettleTimer?.invalidate()
-            return
-        }
-        // Recapture when zoom has drifted far enough from the snapshot that the
-        // scaled blit would look too soft (zooming in) or wastefully large —
-        // OR when the pan has consumed the halo, so real content replaces what
-        // would otherwise show as blank background ("minor freakouts").
-        if panZoomSnapshot != nil {
-            let k = app.zoom / panZoomSnapshotZoom
-            if k > 1.75 || k < 0.6 {
-                panZoomSnapshot = nil
-            } else {
-                // Doc-space containment: the snapshot region must still cover the
-                // current viewport, with a margin so we recapture a tick early
-                // (this runs BEFORE the incoming pan delta is applied).
-                let snapDoc = CGRect(
-                    x: (panZoomSnapshotOrigin.x - panZoomSnapshotPan.x) / panZoomSnapshotZoom,
-                    y: (panZoomSnapshotOrigin.y - panZoomSnapshotPan.y) / panZoomSnapshotZoom,
-                    width: panZoomSnapshotSize.width / panZoomSnapshotZoom,
-                    height: panZoomSnapshotSize.height / panZoomSnapshotZoom)
-                let nowDoc = CGRect(
-                    x: (bounds.minX - app.panOffset.x) / app.zoom,
-                    y: (bounds.minY - app.panOffset.y) / app.zoom,
-                    width: bounds.width / app.zoom,
-                    height: bounds.height / app.zoom)
-                let margin = 48 / app.zoom   // covers a fast tick's delta
-                if !snapDoc.insetBy(dx: margin, dy: margin).contains(nowDoc) {
-                    panZoomSnapshot = nil
-                }
-            }
-        }
-        if panZoomSnapshot == nil { capturePanZoomSnapshot() }
-        panZoomBlitActive = panZoomSnapshot != nil
-        panZoomSettleTimer?.invalidate()
-        // .common run-loop mode so the settle fires even while events stream in.
-        // Delay is user-tuned (Settings ▸ Canvas ▸ Performance): with the halo
-        // covering slow pans, the settle only restores what's beyond it.
-        let timer = Timer(timeInterval: app.performanceMode.settleDelay, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.panZoomBlitActive = false
-            self.panZoomSnapshot = nil        // next gesture recaptures fresh
-            self.needsDisplay = true          // full-quality settle render
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        panZoomSettleTimer = timer
+    private func moveCamera(zoom: CGFloat, pan: CGPoint) {
+        guard let app, zoom != app.zoom || pan != app.panOffset else { return }
+        preparePanZoomSnapshot(atZoom: zoom, pan: pan)
+        if zoom != app.zoom { app.zoom = zoom }
+        if pan != app.panOffset { app.panOffset = pan }
+        scheduleCameraPersistenceIfReady()
+        suppressBlurDuringInteraction()
+        needsDisplay = true
     }
 
-    private func panZoomSensitivityCached() -> Bool {
-        guard let document else { return false }
-        let gen = document.resolveGeneration
-        if let cached = panZoomAllClearCache, cached.generation == gen {
+    private func preparePanZoomSnapshot(atZoom nextZoom: CGFloat, pan nextPan: CGPoint) {
+        guard let app, !panZoomBlitDisabled else { return }
+        let delay = app.performanceMode.settleDelay
+        if let timer = panZoomSettleTimer {
+            timer.fireDate = Date(timeIntervalSinceNow: delay)
+        } else {
+            let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.panZoomSettleTimer = nil
+                self.panZoomHasDrawnLiveFrame = false
+                if self.panZoomSnapshot != nil {
+                    self.panZoomSnapshot = nil
+                    self.needsDisplay = true
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            panZoomSettleTimer = timer
+        }
+        guard panZoomHasDrawnLiveFrame else { return }
+        if let snapshot = panZoomSnapshot, snapshotRect(snapshot, atZoom: nextZoom, pan: nextPan) != nil {
+            return
+        }
+        panZoomSnapshot = nil
+        let fraction = panZoomUsesHalo ? blitHaloFraction : 0
+        let region = bounds.insetBy(dx: -bounds.width * fraction, dy: -bounds.height * fraction)
+        let scale = nextZoom / app.zoom
+        guard (0.6...1.75).contains(scale),
+              PanZoomSnapshot.projectedRegion(region, scale: scale, fromPan: app.panOffset, toPan: nextPan)
+                .contains(bounds),
+              !panZoomSensitivityCached(in: region) else { return }
+        capturePanZoomSnapshot(in: region, includedHalo: fraction > 0)
+    }
+
+    private func snapshotRect(_ snapshot: PanZoomSnapshot, atZoom zoom: CGFloat, pan: CGPoint) -> CGRect? {
+        let scale = zoom / snapshot.zoom
+        guard snapshot.revision == vectorRevision, (0.6...1.75).contains(scale) else { return nil }
+        let rect = PanZoomSnapshot.projectedRegion(snapshot.region, scale: scale, fromPan: snapshot.pan, toPan: pan)
+        return rect.contains(bounds) ? rect : nil
+    }
+
+    private func panZoomSensitivityCached(in region: CGRect) -> Bool {
+        guard let document, let revision = vectorRevision else { return false }
+        if let cached = panZoomAllClearCache, cached.revision == revision {
             if cached.isAllClear { return false }
         } else {
             let isAllClear = !scopeHasBitmapSensitiveContent(model: document.model)
-            panZoomAllClearCache = (gen, isAllClear)
+            panZoomAllClearCache = (revision, isAllClear)
             if isAllClear { return false }
         }
-        return visibleBitmapSensitiveContent(in: bounds)
+        return visibleBitmapSensitiveContent(in: region)
     }
 
     private func scopeHasBitmapSensitiveContent(model: Document) -> Bool {
@@ -4940,6 +4924,100 @@ final class CanvasNSView: NSView {
         return false
     }
 
+    private final class PathGradientPreview {
+        let contours: [[PathPoint]]
+        let gradient: GradientFill
+        let bounds: CGRect
+        let image: CGImage
+
+        init(contours: [[PathPoint]], gradient: GradientFill, bounds: CGRect, image: CGImage) {
+            self.contours = contours
+            self.gradient = gradient
+            self.bounds = bounds
+            self.image = image
+        }
+
+        func matches(_ contours: [[PathPoint]]) -> Bool {
+            func sameStorage<Element>(_ lhs: [Element], _ rhs: [Element]) -> Bool {
+                lhs.count == rhs.count && lhs.withUnsafeBufferPointer { left in
+                    rhs.withUnsafeBufferPointer { left.baseAddress == $0.baseAddress }
+                }
+            }
+            if sameStorage(self.contours, contours) { return true }
+            return self.contours.elementsEqual(contours) { lhs, rhs in
+                if sameStorage(lhs, rhs) { return true }
+                return lhs.elementsEqual(rhs) { a, b in
+                    a.point == b.point && a.controlIn == b.controlIn && a.controlOut == b.controlOut
+                }
+            }
+        }
+    }
+
+    private let complexPathPreviews: NSCache<NSString, PathGradientPreview> = {
+        let cache = NSCache<NSString, PathGradientPreview>()
+        cache.totalCostLimit = 24 << 20
+        cache.countLimit = 96
+        return cache
+    }()
+
+    /// Rasterize the clipped gradient once for canvas redraws and shadow
+    /// casting. Compositing the finished pixels keeps the transparent padding
+    /// intact when the preview shrinks to a fractional screen rectangle.
+    private func drawComplexPathGradient(_ gradient: GradientFill, path: PathShape, nodeID: UUID,
+                                         origin: CGPoint, in ctx: CGContext) -> Bool {
+        guard let app, path.isMultiContour || (path.closed && path.points.count >= 2),
+              pathHasExpensiveOutlines(path) else { return false }
+        let transform = ctx.userSpaceToDeviceSpaceTransform
+        let deviceScale = max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
+        let pixelsPerPoint = max(0.125, app.zoom * deviceScale)
+        guard pixelsPerPoint.isFinite, pixelsPerPoint <= 16 else { return false }
+        // Adjacent zoom values share an oversampled preview.
+        let scale = pow(2, ceil(log2(pixelsPerPoint)))
+        let key = "\(nodeID)-\(scale)" as NSString
+        let contours = path.renderContours
+        let preview: PathGradientPreview
+        if let hit = complexPathPreviews.object(forKey: key),
+           hit.gradient == gradient, hit.matches(contours) {
+            preview = hit
+        } else {
+            let shape = Self.inkPath(for: path)
+            let paintBounds = shape.boundingBox // matches NSBezierPath.bounds, including control points
+            // Two transparent pixels prevent fringe pixels being stretched into
+            // the surrounding artwork when the preview is resampled.
+            let pixels = paintBounds.applying(CGAffineTransform(scaleX: scale, y: scale))
+                .insetBy(dx: -2, dy: -2).integral
+            guard !paintBounds.isEmpty, pixels.width > 0, pixels.height > 0,
+                  pixels.width <= 2048, pixels.height <= 2048,
+                  pixels.width * pixels.height <= 524_288,
+                  let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let bitmap = CGContext(data: nil, width: Int(pixels.width), height: Int(pixels.height),
+                                         bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: colorSpace,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                            | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
+            bitmap.clear(CGRect(origin: .zero, size: pixels.size))
+            bitmap.translateBy(x: -pixels.minX, y: pixels.maxY)
+            bitmap.scaleBy(x: scale, y: -scale)
+            bitmap.addPath(shape)
+            bitmap.clip()
+            PaintRender.drawGradient(gradient, in: paintBounds, ctx: bitmap)
+            guard let image = bitmap.makeImage() else { return false }
+            let bounds = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            preview = PathGradientPreview(contours: contours, gradient: gradient, bounds: bounds, image: image)
+            let geometryCost = contours.reduce(0) { $0 + $1.count * MemoryLayout<PathPoint>.stride }
+            complexPathPreviews.setObject(preview, forKey: key, cost: image.bytesPerRow * image.height + geometryCost)
+        }
+        let zoom = CGAffineTransform(scaleX: app.zoom, y: app.zoom)
+        let rect = preview.bounds.applying(zoom).offsetBy(dx: origin.x, dy: origin.y)
+        ctx.saveGState()
+        ctx.interpolationQuality = .medium
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(preview.image, in: CGRect(origin: .zero, size: rect.size))
+        ctx.restoreGState()
+        return true
+    }
+
     /// Content whose fresh offscreen raster is structurally risky. Kept separate
     /// from gradient/shadow bitmap sensitivity: drag snapshots are transform-pinned
     /// and can safely flatten those effects, but they still must avoid pathological
@@ -4982,23 +5060,14 @@ final class CanvasNSView: NSView {
 
     /// One full scene render (no rulers) into the reusable offscreen backing,
     /// kept as a CGImage together with the transform it was rendered at.
-    private func capturePanZoomSnapshot() {
-        // Capture the viewport plus a halo on every side (see blitHaloFraction),
-        // so slow pans reveal pre-rendered content, not blank background.
-        // AFTER A SLOW HALO, retry WITHOUT the halo: slow captures are usually the
-        // halo reaching into never-yet-rendered territory (cold text layouts +
-        // image decodes for content that's never been on screen) — a
-        // viewport-only capture costs ≈ one frame and keeps the blit alive. Once
-        // reduced, stay reduced for this canvas instead of reintroducing the
-        // expensive halo on every later gesture.
-        let captureIncludedHalo = panZoomUsesHalo
-        let fraction = captureIncludedHalo ? blitHaloFraction : 0
-        let halo = CGSize(width: bounds.width * fraction,
-                          height: bounds.height * fraction)
-        let region = bounds.insetBy(dx: -halo.width, dy: -halo.height)
-        guard let app, let cg = offscreenBacking(sizePt: region.size, colorSpace: .documentSRGB) else { return }
-        let t0 = CFAbsoluteTimeGetCurrent()   // always timed — feeds the safety valve
-        let scale = backingScale
+    private func capturePanZoomSnapshot(in region: CGRect, includedHalo: Bool) {
+        guard let app, !region.isEmpty else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        // Bound the temporary bitmap independently of display scale. The live
+        // frame on settle is still drawn at the window's full backing scale.
+        let scale = min(backingScale, sqrt(Self.panZoomMaximumCapturePixels / (region.width * region.height)))
+        guard let cg = offscreenBacking(sizePt: region.size, colorSpace: .documentSRGB, pixelScale: scale)
+        else { return }
         cg.saveGState()
         cg.clear(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
         cg.translateBy(x: 0, y: CGFloat(cg.height))
@@ -5019,11 +5088,10 @@ final class CanvasNSView: NSView {
         capturingSnapshot = false
         cg.restoreGState()
         let tImage = CFAbsoluteTimeGetCurrent()
-        panZoomSnapshot = cg.makeImage()
-        panZoomSnapshotZoom = app.zoom
-        panZoomSnapshotPan = app.panOffset
-        panZoomSnapshotSize = region.size
-        panZoomSnapshotOrigin = region.origin
+        if let image = cg.makeImage() {
+            panZoomSnapshot = PanZoomSnapshot(image: image, region: region, zoom: app.zoom,
+                                             pan: app.panOffset, revision: vectorRevision)
+        }
         let elapsed = CFAbsoluteTimeGetCurrent() - t0
         if perf.enabled {
             perf.record("blit-capture", ms: elapsed * 1000)
@@ -5036,18 +5104,14 @@ final class CanvasNSView: NSView {
             perf.record("blit-boards", ms: capBoardMs)
             perf.record("blit-layers", ms: capLayerMs)   // opacity/blend transparency layers
         }
-        if elapsed > Self.blitCaptureBudget {
-            // Drag snapshots use the same full-viewport offscreen renderer. One
-            // over-budget pan capture is enough evidence to keep later unrelated
-            // drags from entering that synchronous path.
-            dragSnapshotBlitDisabled = true
-            if captureIncludedHalo {
+        if elapsed > Self.panZoomCaptureBudget {
+            if includedHalo {
                 // Keep the current snapshot for this gesture, but never pay for
                 // its expensive halo again on this canvas. A later slow
                 // viewport-only capture will disable the blit entirely.
                 panZoomUsesHalo = false
                 let message = String(format: "blit-capture took %.0fms (> %.0fms budget) — halo disabled for this canvas; future captures are viewport-only",
-                                     elapsed * 1000, Self.blitCaptureBudget * 1000)
+                                     elapsed * 1000, Self.panZoomCaptureBudget * 1000)
                 if app.testingMode { NSLog("⏱ [EXP perf] %@", message) }
                 DiagnosticLog.shared.log(message)
             } else {
@@ -5055,7 +5119,7 @@ final class CanvasNSView: NSView {
                 // the current gesture, then fall back to live rendering.
                 panZoomBlitDisabled = true
                 let message = String(format: "viewport-only blit-capture took %.0fms (> %.0fms budget) — pan/zoom blit disabled for this canvas",
-                                     elapsed * 1000, Self.blitCaptureBudget * 1000)
+                                     elapsed * 1000, Self.panZoomCaptureBudget * 1000)
                 if app.testingMode { NSLog("⏱ [EXP perf] %@", message) }
                 DiagnosticLog.shared.log(message)
             }
@@ -5066,24 +5130,17 @@ final class CanvasNSView: NSView {
     /// the win over a full vector render. Returns false if there's nothing valid
     /// to blit (caller falls through to the normal render).
     private func drawPanZoomBlit(into ctx: CGContext) -> Bool {
-        guard let app, panZoomBlitActive, let snap = panZoomSnapshot,
-              panZoomSnapshotSize.width > 0 else { return false }
+        guard let app, let snapshot = panZoomSnapshot,
+              let rect = snapshotRect(snapshot, atZoom: app.zoom, pan: app.panOffset)
+        else { return false }
         wallBackgroundColor.setFill()
         bounds.fill()
-        let k = app.zoom / panZoomSnapshotZoom
-        // A snapshot pixel at capture-view point v maps to k·v + (pan1 − k·pan0);
-        // the bitmap starts at the region's (halo-shifted) origin, hence the k·origin term.
-        let origin = CGPoint(
-            x: app.panOffset.x - panZoomSnapshotPan.x * k + panZoomSnapshotOrigin.x * k,
-            y: app.panOffset.y - panZoomSnapshotPan.y * k + panZoomSnapshotOrigin.y * k)
-        let size = CGSize(width: panZoomSnapshotSize.width * k,
-                          height: panZoomSnapshotSize.height * k)
         ctx.saveGState()
         ctx.interpolationQuality = .low   // speed over polish mid-gesture
         // Flipped view ↔ y-up CGImage: flip within the target rect (image idiom).
-        ctx.translateBy(x: origin.x, y: origin.y + size.height)
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(snap, in: CGRect(origin: .zero, size: size))
+        ctx.draw(snapshot.image, in: CGRect(origin: .zero, size: rect.size))
         ctx.restoreGState()
         // Rulers are excluded from the snapshot; draw them live so they stay put.
         if app.showRulers && !isSourceScope { drawRulers(in: ctx) }
@@ -5112,7 +5169,7 @@ final class CanvasNSView: NSView {
     private var dragBlitSize: CGSize = .zero
     private var dragBlitSkipIDs: Set<UUID> = []   // TOP-LEVEL ancestors of the dragged ids
     private var dragBlitUnsupported = false       // set when capture can't represent this gesture
-    /// A pan/zoom or drag capture already proved that this canvas's offscreen
+    /// A drag capture already proved that this canvas's offscreen
     /// renderer is pathological. Unlike `dragBlitUnsupported` (one gesture), this
     /// is monotonic for the canvas lifetime so unrelated later drags cannot pay
     /// the same multi-second capture again.
@@ -5233,12 +5290,12 @@ final class CanvasNSView: NSView {
 
         func layerExceededBudget(_ layer: String, startedAt: CFAbsoluteTime) -> Bool {
             let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
-            guard elapsed > Self.blitCaptureBudget else { return false }
+            guard elapsed > Self.dragCaptureBudget else { return false }
             dragSnapshotBlitDisabled = true
             dragBlitBelow = nil; dragBlitAbove = nil; dragBlitSkipIDs = []
             let message = String(
                 format: "drag-%@ snapshot took %.0fms (> %.0fms budget) — drag snapshot blit disabled for this canvas",
-                layer, elapsed * 1000, Self.blitCaptureBudget * 1000)
+                layer, elapsed * 1000, Self.dragCaptureBudget * 1000)
             if app.testingMode { NSLog("⏱ [EXP perf] %@", message) }
             DiagnosticLog.shared.log(message)
             return true
@@ -5299,7 +5356,7 @@ final class CanvasNSView: NSView {
             dragBlitTicks = 0
             return false
         }
-        guard !dragBlitUnsupported else { return false }
+        guard !dragBlitUnsupported, imageDecodesInFlight.isEmpty else { return false }
         // PERF-002 — conditional fidelity, decided ONCE per gesture: when the
         // moving content carries blend modes (difference/overlay/…) it flattens
         // against the ABOVE snapshot layer mid-drag. If the user's performance
@@ -5382,8 +5439,9 @@ final class CanvasNSView: NSView {
     }
 
     private func offscreenBacking(sizePt: CGSize? = nil,
-                                  colorSpace mode: OffscreenColorSpace = .window) -> CGContext? {
-        let scale = backingScale
+                                  colorSpace mode: OffscreenColorSpace = .window,
+                                  pixelScale: CGFloat? = nil) -> CGContext? {
+        let scale = pixelScale ?? backingScale
         let size = sizePt ?? bounds.size
         let w = max(1, Int((size.width * scale).rounded()))
         let h = max(1, Int((size.height * scale).rounded()))
@@ -5493,6 +5551,7 @@ final class CanvasNSView: NSView {
         // doesn't flip the mode.
         let frameMs = (CFAbsoluteTimeGetCurrent() - perfFrameT0) * 1000
         fullFrameEMA = fullFrameEMA == 0 ? frameMs : fullFrameEMA * 0.8 + frameMs * 0.2
+        if panZoomSettleTimer != nil { panZoomHasDrawnLiveFrame = true }
         recordInputToFrame()
     }
 
@@ -6898,9 +6957,19 @@ final class CanvasNSView: NSView {
             }
         }
         var capT0 = (capturingSnapshot && !enabled.isEmpty) ? CFAbsoluteTimeGetCurrent() : 0
-        if !enabled.isEmpty {
-            for e in enabled where e.kind == .dropShadow {
-                if let s = sil {
+        let dropShadows = enabled.filter { $0.kind == .dropShadow }
+        if !dropShadows.isEmpty {
+            let imageCastsFromAlpha: Bool
+            if case .image(let image) = node.content {
+                // A cold preview can still be pending. Keep the shadow absent
+                // until pixels arrive instead of flashing a rectangular caster.
+                imageCastsFromAlpha = canvasImage(for: image, nodeID: node.id, rect: rect)
+                    .map(EffectsRender.imageHasAlpha) ?? true
+            } else {
+                imageCastsFromAlpha = false
+            }
+            for e in dropShadows {
+                if let s = sil, !imageCastsFromAlpha {
                     let outset = s.path(spread: CGFloat(e.spread) * app.zoom)
                     // Knockout punches the TRUE silhouette (spread 0), not the
                     // outset — the spread ring must survive outside the object.
@@ -6917,7 +6986,7 @@ final class CanvasNSView: NSView {
                     }
                 } else {
                     EffectsRender.drawDropShadow(e, scale: app.zoom, in: ctx,
-                                                 castBounds: rect,
+                                                 castBounds: rect, hideCaster: imageCastsFromAlpha,
                                                  knockout: {
                         if !dissolves.isEmpty { ctx.saveGState(); applyDissolveMasks() }
                         self.drawNodeContent(node, frameDoc: frameDoc, rect: rect, in: ctx)
@@ -7174,6 +7243,10 @@ final class CanvasNSView: NSView {
                                    strokeWidth: renderedWidth, color: markerColor, in: ctx)
         case .path(let ps):
             guard !ps.renderContours.isEmpty else { break }
+            if ps.strokeWidth <= 0, case .gradient(let gradient) = ps.fill,
+               drawComplexPathGradient(gradient, path: ps, nodeID: node.id, origin: rect.origin, in: ctx) {
+                break
+            }
             let bez = bezierPath(for: ps, frameOrigin: frameDoc.origin)
             if ps.isMultiContour || (ps.closed && ps.points.count >= 2) {
                 let cached: Bool
@@ -7296,15 +7369,7 @@ final class CanvasNSView: NSView {
             ctx.restoreGState()
         case .image(let img):
             let capT = capturingSnapshot ? CFAbsoluteTimeGetCurrent() : 0
-            // Ask for a variant sized to the VISIBLE portion, not the placed
-            // image's full frame. Large stock photos are often cropped by the
-            // viewport/artboard; sizing from the full rect made snapshot captures
-            // decode/draw 2K–8K variants for a few hundred visible pixels.
-            let renderRegion = currentRenderRegion ?? bounds
-            let visibleRect = rect.intersection(renderRegion)
-            let sampleRect = visibleRect.isNull || visibleRect.isEmpty ? rect : visibleRect
-            let targetPx = max(sampleRect.width, sampleRect.height) * (matrixCapturePixelScale ?? backingScale)
-            if let cg = cgImage(for: img, targetPx: targetPx) {
+            if let cg = canvasImage(for: img, nodeID: node.id, rect: rect) {
                 // The context is y-down (flipped view); CGImage draws y-up, so flip
                 // within the node's rect before drawing.
                 ctx.saveGState()
@@ -7450,10 +7515,57 @@ final class CanvasNSView: NSView {
         let value: T
         init(_ value: T) { self.value = value }
     }
-    private let imageDecodeQueue = DispatchQueue(label: "exp.image-decode",
-                                                 qos: .userInitiated,
-                                                 attributes: .concurrent)
-    private var imageDecodesInFlight: Set<String> = []   // main-thread only
+    // One decoder across canvas windows, with at most two requests queued by
+    // each canvas. Completion schedules another draw so visible misses can retry.
+    private static let imageDecodeQueue = DispatchQueue(label: "exp.image-decode", qos: .userInitiated)
+    private var imageDecodesInFlight: Set<String> = []
+    private lazy var failedImageDecodes: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 128
+        return cache
+    }()
+    private lazy var imageHitMasks: NSCache<NSString, UncheckedBox<CanvasImageAlpha>> = {
+        let cache = NSCache<NSString, UncheckedBox<CanvasImageAlpha>>()
+        cache.totalCostLimit = 8 << 20
+        cache.countLimit = 128
+        return cache
+    }()
+    private let imageHitMaskQueue = DispatchQueue(label: "exp.image-hit-mask", qos: .userInitiated)
+    private var imageHitMasksInFlight: Set<String> = []
+
+    private func imageHitMaskKey(_ image: ImageContent, nodeID: UUID) -> String {
+        "\(nodeID)-\(image.data.hashValue)"
+    }
+
+    private func prepareImageHitMask(_ image: CGImage, key: String) {
+        guard imageHitMasksInFlight.count < 12,
+              imageHitMasks.object(forKey: key as NSString) == nil,
+              imageHitMasksInFlight.insert(key).inserted else { return }
+        let pixels = UncheckedBox(image)
+        imageHitMaskQueue.async { [weak self] in
+            let mask = CanvasImageAlpha(image: pixels.value)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.imageHitMasksInFlight.remove(key)
+                if let mask {
+                    self.imageHitMasks.setObject(UncheckedBox(mask), forKey: key as NSString,
+                                                 cost: mask.byteCount)
+                }
+            }
+        }
+    }
+
+    private func canvasImage(for image: ImageContent, nodeID: UUID, rect: CGRect) -> CGImage? {
+        // The visible footprint controls the preview bucket for the image and its shadow.
+        let visible = rect.intersection(currentRenderRegion ?? bounds)
+        let sample = visible.isNull || visible.isEmpty ? rect : visible
+        let targetPx = max(sample.width, sample.height) * (matrixCapturePixelScale ?? backingScale)
+        guard let preview = cgImage(for: image, targetPx: targetPx) else { return nil }
+        if EffectsRender.imageHasAlpha(preview) {
+            prepareImageHitMask(preview, key: imageHitMaskKey(image, nodeID: nodeID))
+        }
+        return preview
+    }
 
     private func cgImage(for img: ImageContent, targetPx: CGFloat) -> CGImage? {
         let imageID = img.data.hashValue
@@ -7504,49 +7616,32 @@ final class CanvasNSView: NSView {
         }
         if let fallbackKeyUsed { imageMipKeysUsedInRender?.insert(fallbackKeyUsed) }
 
-        if fallback == nil {
-            let imagePixels = Self.imagePixelDimensions(img.data).map { $0.width * $0.height } ?? .greatestFiniteMagnitude
-            if imagePixels <= 6_000_000 || bucket <= 1024 {
-                guard let cg = Self.decodeImage(img.data, maxPx: bucket) else { return nil }
-                imageCache.setObject(cg, forKey: key, cost: cg.bytesPerRow * cg.height)
-                residentImageMips[keyString] = cg
-                return cg
-            }
-            // First-ever appearance (nothing cached at any size). Decoding the
-            // FULL bucket here measured 43–200ms per image when panning into
-            // fresh territory — so decode only a small placeholder now (a few
-            // ms even for huge photos; never blank), and let the async path
-            // below fetch the real size.
-            let placeholderPx: CGFloat = 256
-            if bucket <= placeholderPx {
-                guard let cg = Self.decodeImage(img.data, maxPx: bucket) else { return nil }
-                imageCache.setObject(cg, forKey: key, cost: cg.bytesPerRow * cg.height)
-                residentImageMips[keyString] = cg
-                return cg
-            }
-            guard let small = Self.decodeImage(img.data, maxPx: placeholderPx) else { return nil }
-            let smallKey = "\(imageID)-\(Int(placeholderPx))" as NSString
-            imageCache.setObject(small, forKey: smallKey, cost: small.bytesPerRow * small.height)
-            fallback = small
-        }
-
-        if !imageDecodesInFlight.contains(keyString) {
-            imageDecodesInFlight.insert(keyString)
+        // The compressed source may still need to be inflated at full size
+        // to build a tiny thumbnail. Keep that cost out of draw(_:) entirely.
+        if imageDecodesInFlight.count < 2, failedImageDecodes.object(forKey: key) == nil,
+           imageDecodesInFlight.insert(keyString).inserted {
             let data = img.data
-            imageDecodeQueue.async {
-                let boxed = Self.decodeImage(data, maxPx: bucket).map(UncheckedBox.init)
+            let requestedSize = bucket
+            Self.imageDecodeQueue.async { [weak self] in
+                let boxed = Self.decodeImage(data, maxPx: requestedSize).map(UncheckedBox.init)
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.imageDecodesInFlight.remove(keyString)
+                    let key = keyString as NSString
                     if let boxed {
                         self.matrixPixelDependencyGeneration &+= 1
-                        self.imageCache.setObject(boxed.value, forKey: keyString as NSString,
+                        self.imageCache.setObject(boxed.value, forKey: key,
                                                   cost: boxed.value.bytesPerRow * boxed.value.height)
                         if self.latestImageMipKeys.contains(keyString) {
                             self.residentImageMips[keyString] = boxed.value
                         }
-                        self.needsDisplay = true   // redraw sharp once it lands
+                        self.panZoomSnapshot = nil
+                        self.dragBlitBelow = nil
+                        self.dragBlitAbove = nil
+                    } else {
+                        self.failedImageDecodes.setObject(NSNumber(value: true), forKey: key)
                     }
+                    self.needsDisplay = true
                 }
             }
         }
@@ -8202,20 +8297,18 @@ final class CanvasNSView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         guard let app else { return }
+        notePerfInput(event, event.modifierFlags.contains(.command) ? "scroll-zoom" : "scroll-pan")
         if editingNodeID != nil { commitTextEditing() }
         if event.modifierFlags.contains(.command) {
             zoom(by: 1 + event.scrollingDeltaY * 0.01, anchor: convert(event.locationInWindow, from: nil))
             return
         }
-        beginPanZoomInteraction()
-        app.panOffset.x += event.scrollingDeltaX
-        app.panOffset.y += event.scrollingDeltaY
-        scheduleCameraPersistenceIfReady()
-        suppressBlurDuringInteraction()
-        needsDisplay = true
+        moveCamera(zoom: app.zoom, pan: CGPoint(x: app.panOffset.x + event.scrollingDeltaX,
+                                               y: app.panOffset.y + event.scrollingDeltaY))
     }
 
     override func magnify(with event: NSEvent) {
+        notePerfInput(event, "magnify")
         if editingNodeID != nil { commitTextEditing() }
         zoom(by: 1 + event.magnification, anchor: convert(event.locationInWindow, from: nil))
     }
@@ -8424,6 +8517,13 @@ final class CanvasNSView: NSView {
             if let hit = hitTestPointBoxHandle(atViewPoint: p) { return cursor(for: hit.handle) }
             return Self.pointerCursor
         case .select:
+            if flags.contains(.option) {
+                switch dragMode {
+                case .nodes(_, let origins) where !origins.isEmpty: return .dragCopy
+                case .artboards(_, let boards, _) where !boards.isEmpty: return .dragCopy
+                default: break
+                }
+            }
             // The cursor is what tells you the line is live: crosshair = "click adds a
             // stop here", open hand = "grab this knob".
             if hitMesh(p) != nil { return .openHand }
@@ -8442,8 +8542,15 @@ final class CanvasNSView: NSView {
             if let board = soleSelectedArtboard(),
                let handle = hitTestArtboardHandle(atViewPoint: p, board: board) { return cursor(for: handle) }
             if let handle = hitTestSourceHandle(atViewPoint: p) { return cursor(for: handle) }
-            if flags.contains(.option), hitTestNode(atViewPoint: p) != nil { return .dragCopy }
-            if flags.contains(.option), hitTestArtboardLabel(atViewPoint: p) != nil { return .dragCopy }
+            if flags.contains(.option), !flags.contains(.shift) {
+                let at = viewToDoc(p)
+                if hitTestArtboardLabel(atViewPoint: p) != nil
+                    || (app.selectedArtboardIDs.count > 1 && selectedBoardContaining(at) != nil) {
+                    return .dragCopy
+                }
+                let canDrag = usesSelectedLayerDrag ? selectedGeometryContains(at) : hitTestNode(atViewPoint: p) != nil
+                if canDrag { return .dragCopy }
+            }
             return Self.pointerCursor
         }
     }
@@ -8556,10 +8663,17 @@ final class CanvasNSView: NSView {
             case "G":      ungroup();                           return   // ⇧⌘G
             case "k":      createComponent();                  return   // ⌘K
             case "K":      detachSelectedInstances();          return   // ⇧⌘K
-            case "[":      nudgeOrder(by: -1);                 return   // ⌘[  send backward
-            case "]":      nudgeOrder(by: +1);                 return   // ⌘]  bring forward
-            case "{":      reorderSelection(toFront: false);   return   // ⇧⌘[ send to back
-            case "}":      reorderSelection(toFront: true);    return   // ⇧⌘] bring to front
+            case "[", "{", "]", "}":
+                let modifiers = event.modifierFlags
+                // Option and Control bracket shortcuts are used by Layout and
+                // component states. A disabled command must not fall through
+                // and move layers in z-order instead.
+                if !modifiers.contains(.option), !modifiers.contains(.control) {
+                    let forward = event.charactersIgnoringModifiers == "]" || event.charactersIgnoringModifiers == "}"
+                    let extreme = modifiers.contains(.shift)
+                    changeLayerOrder(extreme ? (forward ? .front : .back) : (forward ? .forward : .backward))
+                    return
+                }
             default: break
             }
         }
@@ -8642,6 +8756,24 @@ final class CanvasNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         notePerfInput(event, "down")
+        let traceClick = app?.testingMode == true
+        let canvasHadFocus = window?.firstResponder === self
+        let paintWasOpen = traceClick && PaintPopoverActivity.shared.isVisible
+        defer {
+            if traceClick {
+                let result: String
+                switch dragMode {
+                case .nodes: result = "layer"
+                case .artboards: result = "artboard"
+                case .gradientStop: result = "gradient stop"
+                case .gradientEnd, .radialY: result = "gradient direction"
+                case .marquee: result = "marquee"
+                case .none: result = "none"
+                default: result = "tool gesture"
+                }
+                DiagnosticLog.shared.log("[EXP input] canvas click time=\(event.timestamp) flags=\(event.modifierFlags.rawValue) hadFocus=\(canvasHadFocus) hasFocus=\(window?.firstResponder === self) paintOpen=\(paintWasOpen) result=\(result)")
+            }
+        }
         let p = convert(event.locationInWindow, from: nil)
         lastMouse = p
         syncRulerPointer()
@@ -8664,7 +8796,6 @@ final class CanvasNSView: NSView {
         guard let app, let document else { return }
         didEdit = false
         let shift = event.modifierFlags.contains(.shift)
-        let option = event.modifierFlags.contains(.option)
 
         if app.tool == .knife {
             if let preview = app.knifeLinePreview {
@@ -8795,11 +8926,14 @@ final class CanvasNSView: NSView {
                 if g.hit == .radialY { dragMode = .radialY(id: g.id) }
                 else { dragMode = .gradientEnd(id: g.id, movingStart: g.hit == .start) }
             case .stop(let stopID):
+                guard let line = gradientHandleLine(),
+                      let stop = line.gradient.stops.first(where: { $0.id == stopID }) else { return }
+                let center = Self.lerp(line.start, line.end, CGFloat(stop.position))
                 dragBaseline = document.model
                 gestureUndoName = "Gradient Stop"
                 app.selectedGradientStopID = stopID
-                gradientStopClickCandidate = stopID   // opens the editor on mouse-UP
-                dragMode = .gradientStop(id: g.id, stopID: stopID)
+                dragMode = .gradientStop(id: g.id, stopID: stopID, press: p,
+                                         grabOffset: CGPoint(x: p.x - center.x, y: p.y - center.y))
                 needsDisplay = true
             case .line(let t):
                 // A single click on the line adds a stop there (owner's call). The new
@@ -8809,7 +8943,7 @@ final class CanvasNSView: NSView {
                 guard let newID = addGradientStop(on: g.id, at: t) else { return }
                 dragBaseline = document.model
                 gestureUndoName = "Gradient Stop"
-                dragMode = .gradientStop(id: g.id, stopID: newID)
+                dragMode = .gradientStop(id: g.id, stopID: newID, press: nil, grabOffset: .zero)
             }
             return
         }
@@ -8899,22 +9033,7 @@ final class CanvasNSView: NSView {
             // Clicking an unselected board selects just it; clicking one already
             // in the set keeps the whole set (so you can drag the group).
             if !app.selectedArtboardIDs.contains(board.id) { app.selectedArtboardIDs = [board.id] }
-            let ids = Array(app.selectedArtboardIDs)
-            dragBaseline = document.model
-            if option {
-                let dup = duplicateArtboards(ids, offset: .zero)
-                app.selectedArtboardIDs = Set(dup.boardOrigins.keys)
-                gestureUndoName = "Duplicate Artboard"
-                didEdit = true
-                dragMode = .artboards(startDoc: viewToDoc(p),
-                                      boardOrigins: dup.boardOrigins, childOrigins: dup.childOrigins)
-            } else {
-                gestureUndoName = "Move Artboard"
-                dragMode = .artboards(startDoc: viewToDoc(p),
-                                      boardOrigins: artboardOrigins(ids),
-                                      childOrigins: ownedNodeOrigins(forBoards: ids))
-            }
-            needsDisplay = true
+            beginArtboardDrag(at: viewToDoc(p))
             return
         }
 
@@ -8923,43 +9042,25 @@ final class CanvasNSView: NSView {
         // whole set + contents, instead of grabbing the shape under the cursor.
         if app.tool == .select, app.selectedArtboardIDs.count > 1,
            selectedBoardContaining(viewToDoc(p)) != nil {
-            let ids = Array(app.selectedArtboardIDs)
-            dragBaseline = document.model
-            if option {
-                let dup = duplicateArtboards(ids, offset: .zero)
-                app.selectedArtboardIDs = Set(dup.boardOrigins.keys)
-                gestureUndoName = "Duplicate Artboard"
-                didEdit = true
-                dragMode = .artboards(startDoc: viewToDoc(p),
-                                      boardOrigins: dup.boardOrigins, childOrigins: dup.childOrigins)
-            } else {
-                gestureUndoName = "Move Artboard"
-                dragMode = .artboards(startDoc: viewToDoc(p),
-                                      boardOrigins: artboardOrigins(ids),
-                                      childOrigins: ownedNodeOrigins(forBoards: ids))
-            }
-            needsDisplay = true
+            beginArtboardDrag(at: viewToDoc(p))
             return
         }
 
         // A shape. `hitPath` is the chain top-level → deepest leaf under the cursor.
         let clickDoc = viewToDoc(p)
-        let path = hitPath(atDoc: clickDoc)
-
         // Photoshop-style selected-layer mode. With Auto-select OFF, the Layers
         // panel remains authoritative: a covered selected layer can still begin a
         // move because we test its own real geometry independently of z-order, while
         // clicking a different visible layer does not silently replace the selection.
-        if app.tool == .select, event.clickCount == 1, !app.autoSelectLayers, !shift,
-           !app.selectedNodeIDs.isEmpty {
-            if selectedGeometryContains(clickDoc) {
-                beginSelectedNodeDrag(at: clickDoc)
-                return
-            }
-            if !path.isEmpty {
-                dragMode = .none
-                return
-            }
+        let selectedOnly = usesSelectedLayerDrag && event.clickCount == 1 && !shift
+        if selectedOnly, selectedGeometryContains(clickDoc) {
+            beginSelectedNodeDrag(at: clickDoc)
+            return
+        }
+        let path = hitPath(atDoc: clickDoc)
+        if selectedOnly, !path.isEmpty {
+            dragMode = .none
+            return
         }
         if !path.isEmpty {
             let cmd = event.modifierFlags.contains(.command)
@@ -9075,13 +9176,9 @@ final class CanvasNSView: NSView {
         switch dragMode {
         case .hand:
             guard let app, let last = lastDragPoint else { return }
-            beginPanZoomInteraction()
-            app.panOffset.x += p.x - last.x
-            app.panOffset.y += p.y - last.y
             lastDragPoint = p
-            scheduleCameraPersistenceIfReady()
-            suppressBlurDuringInteraction()
-            needsDisplay = true
+            moveCamera(zoom: app.zoom, pan: CGPoint(x: app.panOffset.x + p.x - last.x,
+                                                   y: app.panOffset.y + p.y - last.y))
 
         case .draw(let id, let originDoc):
             var cur = viewToDoc(p)
@@ -9114,58 +9211,7 @@ final class CanvasNSView: NSView {
             needsDisplay = true
 
         case .nodes(let startDoc, let dragOrigins):
-            // Sample Option LIVE, every tick, so it can be pressed or released
-            // mid-drag and the gesture flips between duplicate and move — the
-            // behavior every other editor has (BUG-025). Re-read the origins after
-            // a flip: duplicating swaps the selection to freshly-minted ids, so the
-            // origins captured in `dragMode` are stale the moment it happens.
-            var origins = dragOrigins
-            let wantCopy = event.modifierFlags.contains(.option)
-            if wantCopy != dragCopyActive {
-                setDragCopy(wantCopy, startDoc: startDoc)
-                if case .nodes(_, let refreshed) = dragMode { origins = refreshed }
-            }
-            let now = viewToDoc(p)
-            var dx = now.x - startDoc.x, dy = now.y - startDoc.y
-            if shift { if abs(dx) >= abs(dy) { dy = 0 } else { dx = 0 } }   // axis lock
-            // Pixel snap first, smart guides after (⌘ skips both): round where the
-            // selection's top-left-most origin lands, keeping relative offsets, then
-            // let guide/edge alignment override — exact alignment beats whole pixels.
-            if snapToPixels {
-                let refX = origins.values.map(\.x).min() ?? 0
-                let refY = origins.values.map(\.y).min() ?? 0
-                dx = (refX + dx).rounded() - refX
-                dy = (refY + dy).rounded() - refY
-            }
-            if !bypassAllSnapping {
-                (dx, dy) = snapNodeOffset(dx: dx, dy: dy, origins: origins)
-            }
-            // Read ancestor transforms before publishing any change, then update
-            // the selection together. The old per-id updateNode loop published and
-            // reflowed the whole scene once PER ICON on every mouse event.
-            let index = indexedNodes
-            var positions: [UUID: CGPoint] = [:]
-            for (id, origin0) in origins {
-                let chain = index.ancestorGroups(of: id)
-                let d: CGPoint
-                if chain.isEmpty {
-                    d = CGPoint(x: dx, y: dy)
-                } else {
-                    let a = docToParentLocal(startDoc, chain: chain)
-                    let b = docToParentLocal(CGPoint(x: startDoc.x + dx, y: startDoc.y + dy), chain: chain)
-                    d = CGPoint(x: b.x - a.x, y: b.y - a.y)
-                }
-                positions[id] = CGPoint(x: origin0.x + d.x, y: origin0.y + d.y)
-            }
-            let model = document?.model
-            withNodes { nodes in
-                NodeTreeMutation.apply(Set(positions.keys), in: &nodes) { node in
-                    if let position = positions[node.id] { node.frame.origin = position }
-                }
-                nodes = model?.reflowed(nodes) ?? AutoLayoutEngine.reflowed(nodes)
-            }
-            didEdit = true
-            needsDisplay = true
+            updateNodeDrag(startDoc: startDoc, origins: dragOrigins, to: p, modifiers: event.modifierFlags)
 
         case .resize(let id, let handle, let original):
             // `original` is the node's parent-local frame; convert the cursor into
@@ -9330,27 +9376,8 @@ final class CanvasNSView: NSView {
             needsDisplay = true
 
         case .artboards(let startDoc, let boardOrigins, let childOrigins):
-            guard let document else { return }
-            let now = viewToDoc(p)
-            var dx = now.x - startDoc.x, dy = now.y - startDoc.y
-            if shift { if abs(dx) >= abs(dy) { dy = 0 } else { dx = 0 } }   // axis lock
-            if snapToPixels, let refX = boardOrigins.values.map(\.x).min(),
-               let refY = boardOrigins.values.map(\.y).min() {
-                dx = (refX + dx).rounded() - refX   // whole-pixel board landing (⌘ bypasses)
-                dy = (refY + dy).rounded() - refY
-            }
-            withActivePage { page in
-                for bi in page.artboards.indices {
-                    if let o = boardOrigins[page.artboards[bi].id] {
-                        page.artboards[bi].frame.origin = CGPoint(x: o.x + dx, y: o.y + dy)
-                    }
-                }
-            }
-            for (cid, origin0) in childOrigins {
-                updateNode(cid) { $0.frame.origin = CGPoint(x: origin0.x + dx, y: origin0.y + dy) }
-            }
-            didEdit = true
-            needsDisplay = true
+            updateArtboardDrag(startDoc: startDoc, boardOrigins: boardOrigins, childOrigins: childOrigins,
+                               to: p, modifiers: event.modifierFlags)
 
         case .resizeArtboard(let id, let handle, let original):
             guard document != nil, let i = currentArtboards.firstIndex(where: { $0.id == id }) else { return }
@@ -9445,29 +9472,35 @@ final class CanvasNSView: NSView {
             didEdit = true
             needsDisplay = true
 
-        case .gradientStop(let id, let stopID):
+        case .gradientStop(let id, let stopID, let press, let grabOffset):
+            if let press {
+                guard hypot(p.x - press.x, p.y - press.y) >= Self.gradientStopDragThreshold else { return }
+                dragMode = .gradientStop(id: id, stopID: stopID, press: nil, grabOffset: grabOffset)
+            }
             guard let n = node(id), var g = editableGradientFill(of: n),
                   let i = g.stops.firstIndex(where: { $0.id == stopID }) else { return }
-            let rect = CGRect(origin: .zero, size: n.frame.size)
-            let u0: CGPoint,u1: CGPoint
+            let target = CGPoint(x: p.x - grabOffset.x, y: p.y - grabOffset.y)
+            let chain = ancestorGroups(of: id)
+            let position: Double
             if g.kind == .radial {
-                let radial = g.radialGeometry(in: gradientControlRect(n)); u0 = radial.center
-                u1 = radial.unitPoint(CGPoint(x: 1,y: 0),in: gradientControlRect(n).size)
-                let unit = gradientViewToUnit(p,n,chain: ancestorGroups(of: id))
-                g.stops[i].position = radial.stopPosition(at: unit,in: gradientControlRect(n).size)
-                setGradientFill(g,on: id); didEdit = true; needsDisplay = true; return
-            } else { (u0,u1) = g.unitLinearPoints(in: rect) }
-            // Project onto the line in LOCAL POINTS, not unit space: on a non-square
-            // shape the two are not the same direction, and projecting in unit space
-            // would slide the stop to the wrong place.
-            let a = CGPoint(x: u0.x * n.frame.width, y: u0.y * n.frame.height)
-            let b = CGPoint(x: u1.x * n.frame.width, y: u1.y * n.frame.height)
-            let cur = viewToNodeLocal(p, n, chain: ancestorGroups(of: id))
-            let vx = b.x - a.x, vy = b.y - a.y
-            let len2 = vx * vx + vy * vy
-            guard len2 > 1e-9 else { return }
-            let t = ((cur.x - a.x) * vx + (cur.y - a.y) * vy) / len2
-            g.stops[i].position = min(1, max(0, t))
+                let rect = gradientControlRect(n)
+                let unit = gradientViewToUnit(target, n, chain: chain)
+                position = g.radialGeometry(in: rect).stopPosition(at: unit, in: rect.size)
+            } else {
+                let rect = CGRect(origin: .zero, size: n.frame.size)
+                let (u0, u1) = g.unitLinearPoints(in: rect)
+                // Project in local points so non-square shapes retain their angle.
+                let a = CGPoint(x: u0.x * rect.width, y: u0.y * rect.height)
+                let b = CGPoint(x: u1.x * rect.width, y: u1.y * rect.height)
+                let cur = viewToNodeLocal(target, n, chain: chain)
+                let vx = b.x - a.x, vy = b.y - a.y
+                let len2 = vx * vx + vy * vy
+                guard len2 > 1e-9 else { return }
+                let t = ((cur.x - a.x) * vx + (cur.y - a.y) * vy) / len2
+                position = Double(min(1, max(0, t)))
+            }
+            guard abs(position - g.stops[i].position) > 1e-9 else { return }
+            g.stops[i].position = position
             setGradientFill(g, on: id)
             didEdit = true
             needsDisplay = true
@@ -9544,8 +9577,21 @@ final class CanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        let mode = dragMode
         let p = convert(event.locationInWindow, from: nil)
+        lastMouse = p
+        // Option can change after the last motion event (including on release).
+        // A completed drag must land with the same modifier the cursor advertises.
+        if didEdit, event.modifierFlags.contains(.option) != dragCopyActive {
+            switch dragMode {
+            case .nodes(let start, let origins):
+                updateNodeDrag(startDoc: start, origins: origins, to: p, modifiers: event.modifierFlags)
+            case .artboards(let start, let boards, let children):
+                updateArtboardDrag(startDoc: start, boardOrigins: boards, childOrigins: children,
+                                   to: p, modifiers: event.modifierFlags)
+            default: break
+            }
+        }
+        let mode = dragMode
 
         switch mode {
         case .hand:
@@ -9627,12 +9673,9 @@ final class CanvasNSView: NSView {
             if didEdit,let original = meshDragOriginal,node(id)?.layerPaintStyle?.fill?.meshValue != original { registerUndoForGesture() }
             meshDragOriginal = nil
 
-        case .gradientStop(let id, let stopID):
+        case .gradientStop(let id, let stopID, let press, _):
             if didEdit { registerUndoForGesture() }
-            // Press-and-release with no movement is a CLICK: open the stop's editor
-            // right where the knob is, which is the whole point of editing colour on
-            // the canvas instead of in a panel that moves out from under you.
-            else if gradientStopClickCandidate == stopID {
+            else if let press, hypot(p.x - press.x, p.y - press.y) < Self.gradientStopDragThreshold {
                 showGradientStopEditor(nodeID: id, stopID: stopID)
             }
 
@@ -9662,7 +9705,6 @@ final class CanvasNSView: NSView {
         }
 
         dragMode = .none
-        gradientStopClickCandidate = nil
         dragBaseline = nil
         dragCopyActive = false
         dragCopySourceSelection = []
@@ -9671,6 +9713,7 @@ final class CanvasNSView: NSView {
         marqueeCurrent = nil
         didEdit = false
         activeSmartGuides = []  // Clear smart guides when drag ends
+        refreshCursor(flags: event.modifierFlags)
         needsDisplay = true
     }
 
@@ -10282,6 +10325,11 @@ final class CanvasNSView: NSView {
     /// True when `docPoint` is on the actual ink/surface of any selected root.
     /// This deliberately does not ask `hitPath`, whose answer is z-ordered and
     /// therefore cannot see a selected layer underneath another one.
+    private var usesSelectedLayerDrag: Bool {
+        guard let app else { return false }
+        return app.tool == .select && !app.autoSelectLayers && !app.selectedNodeIDs.isEmpty
+    }
+
     private func selectedGeometryContains(_ docPoint: CGPoint) -> Bool {
         guard let app else { return false }
         for id in app.selectedNodeIDs where !hasSelectedAncestor(id) {
@@ -10308,34 +10356,153 @@ final class CanvasNSView: NSView {
         needsDisplay = true
     }
 
-    /// Flip the in-progress `.nodes` drag between moving the originals and
-    /// dragging fresh copies, without ending the gesture (BUG-025).
-    ///
-    /// Implemented as REWIND-THEN-REAPPLY rather than by surgically deleting the
-    /// copies. `dragBaseline` is the model exactly as it stood at mouseDown, so
-    /// restoring it is both easier to reason about and immune to whatever else the
-    /// drag has already touched along the way — artboard membership, reparenting,
-    /// snapping. Trying to unpick just the copies would have to know about all of
-    /// that and would rot the first time one of them changed.
-    ///
-    /// This runs ONLY when the modifier actually changes, never per drag tick, so
-    /// the whole-model copy is off the hot path. Undo is unaffected: gesture undo is
-    /// registered once at mouseUp from `dragBaseline`, and `withNodes` mutates live
-    /// without registering anything, so flipping back and forth mid-drag still
-    /// yields exactly one undo step named for whichever state the drag ended in.
+    private func beginArtboardDrag(at startDoc: CGPoint) {
+        guard let app, let document else { return }
+        dragBaseline = document.model
+        dragCopyActive = false
+        dragCopySourceSelection = app.selectedArtboardIDs
+        gestureUndoName = "Move Artboard"
+        let ids = Array(dragCopySourceSelection)
+        dragMode = .artboards(startDoc: startDoc, boardOrigins: artboardOrigins(ids),
+                              childOrigins: ownedNodeOrigins(forBoards: ids))
+        needsDisplay = true
+    }
+
+    /// Restore the pre-drag model before changing copy mode. Both drags then
+    /// reapply their offset from the original pointer position and share one Undo.
     private func setDragCopy(_ on: Bool, startDoc: CGPoint) {
         guard let app, let document, let baseline = dragBaseline else { return }
-        document.model = baseline
-        app.selectedNodeIDs = dragCopySourceSelection
-        if on {
-            let copies = duplicateSelectedInPlace(offset: .zero)
-            app.selectedNodeIDs = Set(copies)
-            gestureUndoName = "Duplicate"
-        } else {
-            gestureUndoName = "Move Shape"
+        switch dragMode {
+        case .nodes:
+            document.model = baseline
+            app.selectedNodeIDs = dragCopySourceSelection
+            if on { app.selectedNodeIDs = Set(duplicateSelectedInPlace(offset: .zero)) }
+            gestureUndoName = on ? "Duplicate" : "Move Shape"
+            dragMode = .nodes(startDoc: startDoc, origins: selectedNodeOrigins())
+        case .artboards:
+            document.model = baseline
+            app.selectedArtboardIDs = dragCopySourceSelection
+            let ids = currentArtboards.map(\.id).filter { dragCopySourceSelection.contains($0) }
+            if on {
+                let copy = duplicateArtboards(ids, offset: .zero)
+                app.selectedArtboardIDs = Set(copy.boardOrigins.keys)
+                dragMode = .artboards(startDoc: startDoc, boardOrigins: copy.boardOrigins, childOrigins: copy.childOrigins)
+            } else {
+                dragMode = .artboards(startDoc: startDoc, boardOrigins: artboardOrigins(ids),
+                                      childOrigins: ownedNodeOrigins(forBoards: ids))
+            }
+            gestureUndoName = on ? "Duplicate Artboard" : "Move Artboard"
+        default:
+            return
         }
         dragCopyActive = on
-        dragMode = .nodes(startDoc: startDoc, origins: selectedNodeOrigins())
+        // Original layers become static when the drag switches to newly copied IDs.
+        dragBlitBelow = nil
+        dragBlitAbove = nil
+        dragFidelityChecked = false
+        dragBlitTicks = 0
+    }
+
+    private func moveOffset(from startDoc: CGPoint, to point: CGPoint, lockAxis: Bool) -> CGPoint {
+        let now = viewToDoc(point)
+        var offset = CGPoint(x: now.x - startDoc.x, y: now.y - startDoc.y)
+        if lockAxis {
+            if abs(offset.x) >= abs(offset.y) { offset.y = 0 }
+            else { offset.x = 0 }
+        }
+        return offset
+    }
+
+    private func updateNodeDrag(startDoc: CGPoint, origins initialOrigins: [UUID: CGPoint],
+                                to point: CGPoint, modifiers: NSEvent.ModifierFlags) {
+        guard !initialOrigins.isEmpty else { return }
+        let start = docToViewPoint(startDoc)
+        guard didEdit || hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
+        var origins = initialOrigins
+        let wantCopy = modifiers.contains(.option)
+        if wantCopy != dragCopyActive {
+            setDragCopy(wantCopy, startDoc: startDoc)
+            if case .nodes(_, let refreshed) = dragMode { origins = refreshed }
+        }
+        var offset = moveOffset(from: startDoc, to: point, lockAxis: modifiers.contains(.shift))
+        if !modifiers.contains(.command) {
+            if app?.pixelSnap ?? true {
+                let refX = origins.values.map(\.x).min() ?? 0
+                let refY = origins.values.map(\.y).min() ?? 0
+                offset.x = (refX + offset.x).rounded() - refX
+                offset.y = (refY + offset.y).rounded() - refY
+            }
+            (offset.x, offset.y) = snapNodeOffset(dx: offset.x, dy: offset.y, origins: origins)
+        }
+        let index = indexedNodes
+        var positions: [UUID: CGPoint] = [:]
+        var layoutRoots: Set<UUID> = []
+        for (id, origin) in origins {
+            let chain = index.ancestorGroups(of: id)
+            var delta = offset
+            if let root = chain.first {
+                let a = docToParentLocal(startDoc, chain: chain)
+                let b = docToParentLocal(CGPoint(x: startDoc.x + offset.x, y: startDoc.y + offset.y), chain: chain)
+                delta = CGPoint(x: b.x - a.x, y: b.y - a.y)
+                if chain.contains(where: { $0.autoLayout != nil || $0.autoPadding != nil }) {
+                    layoutRoots.insert(root.id)
+                }
+            }
+            positions[id] = CGPoint(x: origin.x + delta.x, y: origin.y + delta.y)
+        }
+        if let document {
+            let model = document.model
+            withNodes { nodes in
+                NodeTreeMutation.apply(Set(positions.keys), in: &nodes) { node in
+                    if let position = positions[node.id] { node.frame.origin = position }
+                }
+                // Translating a root or a child in plain groups changes only its
+                // origin. Reflow the trees with a managed ancestor of a moved node.
+                for i in nodes.indices where layoutRoots.contains(nodes[i].id) {
+                    nodes[i] = model.reflowed([nodes[i]])[0]
+                }
+            }
+        }
+        didEdit = true
+        needsDisplay = true
+    }
+
+    private func updateArtboardDrag(startDoc: CGPoint, boardOrigins initialBoards: [UUID: CGPoint],
+                                    childOrigins initialChildren: [UUID: CGPoint], to point: CGPoint,
+                                    modifiers: NSEvent.ModifierFlags) {
+        guard !initialBoards.isEmpty else { return }
+        let start = docToViewPoint(startDoc)
+        guard didEdit || hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
+        var boards = initialBoards
+        var children = initialChildren
+        let wantCopy = modifiers.contains(.option)
+        if wantCopy != dragCopyActive {
+            setDragCopy(wantCopy, startDoc: startDoc)
+            if case .artboards(_, let refreshedBoards, let refreshedChildren) = dragMode {
+                boards = refreshedBoards
+                children = refreshedChildren
+            }
+        }
+        var offset = moveOffset(from: startDoc, to: point, lockAxis: modifiers.contains(.shift))
+        if !modifiers.contains(.command), app?.pixelSnap ?? true,
+           let refX = boards.values.map(\.x).min(), let refY = boards.values.map(\.y).min() {
+            offset.x = (refX + offset.x).rounded() - refX
+            offset.y = (refY + offset.y).rounded() - refY
+        }
+        withActivePage { page in
+            for i in page.artboards.indices {
+                if let origin = boards[page.artboards[i].id] {
+                    page.artboards[i].frame.origin = CGPoint(x: origin.x + offset.x, y: origin.y + offset.y)
+                }
+            }
+            // An artboard transports its root layers as complete subtrees.
+            for i in page.nodes.indices {
+                if let origin = children[page.nodes[i].id] {
+                    page.nodes[i].frame.origin = CGPoint(x: origin.x + offset.x, y: origin.y + offset.y)
+                }
+            }
+        }
+        didEdit = true
         needsDisplay = true
     }
 
@@ -10795,12 +10962,13 @@ final class CanvasNSView: NSView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        canDrop(sender.draggingPasteboard) ? .copy : []
+        proposedDropOperation(sender)
     }
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        canDrop(sender.draggingPasteboard) ? .copy : []
+        proposedDropOperation(sender)
     }
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        dragDropProbe = nil
         let at = convert(sender.draggingLocation, from: nil)
         // Component drag from the Components panel (the pasteboard string is the
         // source's UUID) — checked FIRST so a UUID never falls through to the
@@ -10816,7 +10984,40 @@ final class CanvasNSView: NSView {
         return placeImageImports(images, at: at)
     }
 
-    private func canDrop(_ pb: NSPasteboard) -> Bool {
+    private var dragDropProbe: (sequence: Int, contents: Int, revision: Int?, accepted: Bool)?
+
+    private func proposedDropOperation(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let pb = sender.draggingPasteboard
+        let sequence = sender.draggingSequenceNumber
+        let contents = pb.changeCount
+        let revision = document?.resolveGeneration
+        if let cached = dragDropProbe, cached.sequence == sequence,
+           cached.contents == contents, cached.revision == revision {
+            return cached.accepted ? .copy : []
+        }
+        let accepted = canPreviewDrop(pb)
+        dragDropProbe = (sequence, contents, revision, accepted)
+        return accepted ? .copy : []
+    }
+
+    /// Hover only reads pasteboard declarations and filenames. Content checks
+    /// and decoding belong to performDragOperation, after the drop is committed.
+    private func canPreviewDrop(_ pb: NSPasteboard) -> Bool {
+        if pb.availableType(from: [.fileURL]) != nil,
+           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           urls.contains(where: { url in
+               // An extensionless or unfamiliar file can still contain image data.
+               guard let type = UTType(filenameExtension: url.pathExtension), !type.isDynamic else { return true }
+               return type.conforms(to: .image) || type.conforms(to: .pdf) || NSImage.imageTypes.contains(type.identifier)
+           }) { return true }
+        if pb.canReadItem(withDataConformingToTypes: NSImage.imageTypes + [UTType.svg.identifier, UTType.pdf.identifier]) {
+            return true
+        }
+        if let id = componentSourceID(from: pb) { return canPlaceComponent(id) }
+        return pb.string(forType: .string)?.contains("<svg") == true
+    }
+
+    private func canPasteExternalContent(_ pb: NSPasteboard) -> Bool {
         componentSourceID(from: pb).map(canPlaceComponent) == true || !svgImports(from: pb).isEmpty
             || pdfData(from: pb) != nil || !imageImports(from: pb).isEmpty
     }
@@ -12241,10 +12442,10 @@ final class CanvasNSView: NSView {
         needsDisplay = true
     }
 
-    @objc func bringToFront(_ sender: Any?) { reorderSelection(toFront: true) }
-    @objc func sendToBack(_ sender: Any?) { reorderSelection(toFront: false) }
-    @objc func bringForward(_ sender: Any?) { nudgeOrder(by: +1) }
-    @objc func sendBackward(_ sender: Any?) { nudgeOrder(by: -1) }
+    @objc func bringToFront(_ sender: Any?) { changeLayerOrder(.front) }
+    @objc func sendToBack(_ sender: Any?) { changeLayerOrder(.back) }
+    @objc func bringForward(_ sender: Any?) { changeLayerOrder(.forward) }
+    @objc func sendBackward(_ sender: Any?) { changeLayerOrder(.backward) }
     @objc func flipHorizontalAction(_ sender: Any?) { flipSelection(horizontal: true) }
     @objc func flipVerticalAction(_ sender: Any?) { flipSelection(horizontal: false) }
 
@@ -12295,44 +12496,12 @@ final class CanvasNSView: NSView {
         needsDisplay = true
     }
 
-    /// Move the selection one step in z-order (+1 forward/up, -1 backward/down),
-    /// keeping a multi-selection grouped. Bubble the selected past one neighbor.
-    private func nudgeOrder(by delta: Int) {
+    private func changeLayerOrder(_ order: LayerStackOrder) {
         guard let app, !app.selectedNodeIDs.isEmpty else { return }
-        let selected = app.selectedNodeIDs
         var nodes = currentNodes
-        // Reorder within whichever parent each selected node lives in (top-level or
-        // a group's children), bubbling each past one unselected neighbor.
-        Self.reorderInParents(selected, in: &nodes) { arr in
-            if delta > 0 {
-                var i = arr.count - 2
-                while i >= 0 {
-                    if selected.contains(arr[i].id) && !selected.contains(arr[i + 1].id) { arr.swapAt(i, i + 1) }
-                    i -= 1
-                }
-            } else {
-                var i = 1
-                while i < arr.count {
-                    if selected.contains(arr[i].id) && !selected.contains(arr[i - 1].id) { arr.swapAt(i, i - 1) }
-                    i += 1
-                }
-            }
-        }
-        commitNodes(nodes, actionName: delta > 0 ? "Bring Forward" : "Send Backward")
-        needsDisplay = true
-    }
-
-    private func reorderSelection(toFront: Bool) {
-        guard let app, !app.selectedNodeIDs.isEmpty else { return }
-        let selected = app.selectedNodeIDs
-        var nodes = currentNodes
-        Self.reorderInParents(selected, in: &nodes) { arr in
-            let moved = arr.filter { selected.contains($0.id) }
-            guard !moved.isEmpty else { return }
-            arr.removeAll { selected.contains($0.id) }
-            if toFront { arr.append(contentsOf: moved) } else { arr.insert(contentsOf: moved, at: 0) }
-        }
-        commitNodes(nodes, actionName: toFront ? "Bring to Front" : "Send to Back")
+        let rootSection: ((Node) -> UUID?)? = isSourceScope ? nil : { self.owningArtboard(of: $0)?.id }
+        guard order.apply(to: &nodes, selection: app.selectedNodeIDs, rootSection: rootSection) else { return }
+        commitNodes(nodes, actionName: order.rawValue)
         needsDisplay = true
     }
 
@@ -12836,6 +13005,16 @@ final class CanvasNSView: NSView {
 
     @objc func exportHandoffPackage(_ sender: Any?) {
         guard let document else { NSSound.beep(); return }
+        let snapshot = document.model
+        let requests = SemanticHTMLExporter(document: snapshot).imageRequests()
+        WebExportImageReview.present(requests: requests, window: window,
+                                     includesDesignSource: true) { [weak self] images in
+            self?.saveHandoffPackage(for: document, snapshot: snapshot, images: images)
+        }
+    }
+
+    private func saveHandoffPackage(for document: ExpDocument, snapshot: Document,
+                                    images: WebExportImages.Mode) {
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.allowedContentTypes = [UTType(filenameExtension: HandoffPackageWriter.packageExtension) ?? .folder]
@@ -12848,8 +13027,8 @@ final class CanvasNSView: NSView {
         let complete: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             do {
-                try HandoffPackageWriter(document: document.model,
-                                         sourceURL: self.window?.representedURL).write(to: url)
+                try HandoffPackageWriter(document: snapshot, sourceURL: self.window?.representedURL)
+                    .write(to: url, images: images)
                 UsageMetrics.shared.output(document, kind: .handoff)
             } catch {
                 let alert = NSAlert(error: error)
@@ -12873,17 +13052,25 @@ final class CanvasNSView: NSView {
     /// inspectable web output.
     @objc func exportSemanticHTMLAction(_ sender: Any?) {
         guard let document else { NSSound.beep(); return }
+        let snapshot = document.model
+        let requests = SemanticHTMLExporter(document: snapshot).imageRequests()
+        WebExportImageReview.present(requests: requests, window: window) { [weak self] images in
+            self?.saveSemanticHTML(for: document, snapshot: snapshot, images: images)
+        }
+    }
+
+    private func saveSemanticHTML(for document: ExpDocument, snapshot: Document, images: WebExportImages.Mode) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
-        panel.message = "Choose a folder for the generated HTML pages and shared styles.css file."
+        panel.message = "Choose a folder for the HTML pages, stylesheet, and image assets."
 
         let complete: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .OK, let directory = panel.url else { return }
             do {
-                let bundle = SemanticHTMLExporter(document: document.model).makeBundle()
+                let bundle = SemanticHTMLExporter(document: snapshot).makeBundle(images: images)
                 for artifact in bundle.artifacts {
                     let relativePath = artifact.path.hasPrefix("html/")
                         ? String(artifact.path.dropFirst("html/".count)) : artifact.path
@@ -12920,19 +13107,27 @@ final class CanvasNSView: NSView {
             else { alert.runModal() }
             return
         }
-        do {
-            let package = try CodePenPrefillExporter(document: document.model)
-                .makePackage(artboardID: artboard.id)
-            let launcher = FileManager.default.temporaryDirectory
-                .appendingPathComponent("EXP-CodePen-\(UUID().uuidString)")
-                .appendingPathExtension("html")
-            try package.launcherHTML.write(to: launcher, options: .atomic)
-            guard NSWorkspace.shared.open(launcher) else {
-                throw CocoaError(.fileNoSuchFile)
+        let snapshot = document.model
+        let requests = SemanticHTMLExporter(document: snapshot)
+            .imageRequests(artboardIDs: [artboard.id],
+                           imageOutput: .inline(maximumBytes: CodePenPrefillExporter.maximumPayloadBytes))
+        WebExportImageReview.present(requests: requests, window: window,
+                                     codePenLimit: CodePenPrefillExporter.maximumPayloadBytes) { [weak self] images in
+            guard let self else { return }
+            do {
+                let package = try CodePenPrefillExporter(document: snapshot)
+                    .makePackage(artboardID: artboard.id, images: images)
+                let launcher = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("EXP-CodePen-\(UUID().uuidString)")
+                    .appendingPathExtension("html")
+                try package.launcherHTML.write(to: launcher, options: .atomic)
+                guard NSWorkspace.shared.open(launcher) else {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                UsageMetrics.shared.output(document, kind: .codepenLauncher)
+            } catch {
+                self.presentExportError(error, title: "CodePen handoff failed")
             }
-            UsageMetrics.shared.output(document, kind: .codepenLauncher)
-        } catch {
-            presentExportError(error, title: "CodePen handoff failed")
         }
     }
 
@@ -12968,6 +13163,9 @@ final class CanvasNSView: NSView {
     private func presentExportError(_ error: Error, title: String) {
         let alert = NSAlert(error: error)
         alert.messageText = title
+        if alert.informativeText.isEmpty {
+            alert.informativeText = error.localizedDescription
+        }
         if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
@@ -14147,14 +14345,6 @@ final class CanvasNSView: NSView {
             return menu
         }
 
-        add(menu, "New Empty Pattern…", #selector(newEmptyPatternAction(_:)))
-        if isSourceScope {
-            add(menu, "Fit Source to Artwork", #selector(fitSourceToArtworkAction(_:)))
-        } else {
-            add(menu, "Find in Document…", #selector(findInDocumentAction(_:)))
-        }
-        menu.addItem(.separator())
-
         // Target the node the menu acts on: if a currently-selected node is under the
         // cursor (e.g. a drilled-in child of a group), keep it; otherwise select the
         // top-level node. This stops a right-click on a nested item from jumping focus
@@ -14172,18 +14362,19 @@ final class CanvasNSView: NSView {
                 needsDisplay = true
             }
             if hit.isLocked {
-                add(menu, "Reveal in Layers", #selector(revealSelectionInLayersAction(_:)))
-                menu.addItem(.separator())
                 add(menu, "Unlock", #selector(unlockSelection(_:)))
+                add(menu, "Reveal in Layers", #selector(revealSelectionInLayersAction(_:)))
                 return menu
             }
-            add(menu, "Cut", #selector(cut(_:)))
             add(menu, "Copy", #selector(copy(_:)))
             add(menu, "Duplicate", #selector(duplicateSelection(_:)))
+            add(menu, "Reveal in Layers", #selector(revealSelectionInLayersAction(_:)))
+            if anySelected({ !$0.isLocked }) { add(menu, "Lock", #selector(lockSelection(_:))) }
+            if anySelected({ $0.isLocked }) { add(menu, "Unlock", #selector(unlockSelection(_:))) }
+            menu.addItem(.separator())
+            add(menu, "Cut", #selector(cut(_:)))
             if let move = pageTransferMenuItem(title: "Move to Page", duplicate: false) { menu.addItem(move) }
             if let copy = pageTransferMenuItem(title: "Duplicate to Page", duplicate: true) { menu.addItem(copy) }
-            add(menu, "Delete", #selector(delete(_:)))
-            add(menu, "Reveal in Layers", #selector(revealSelectionInLayersAction(_:)))
             if let askSanaa = sanaaPromptMenuItem() { menu.addItem(askSanaa) }
             menu.addItem(.separator())
             // Three independent appearance channels, validated against their
@@ -14197,16 +14388,16 @@ final class CanvasNSView: NSView {
             add(menu,"Move Mesh Point Front",#selector(meshPointFrontAction(_:)))
             add(menu, "Add Duotone / Color Matrix", #selector(addColorMatrixAction(_:)))
             add(menu, "Reset Color Matrix", #selector(resetColorMatrixAction(_:)))
-            add(menu, "Copy Effects", #selector(copyLayerStyle(_:)))
-            add(menu, "Copy Style", #selector(copyPaintStyle(_:)))
-            add(menu, "Copy Style & Effects", #selector(copyFullStyle(_:)))
-            add(menu, "Paste Effects", #selector(pasteLayerStyle(_:)))
-            add(menu, "Paste Style", #selector(pastePaintStyle(_:)))
-            add(menu, "Paste Style & Effects", #selector(pasteFullStyle(_:)))
-            menu.addItem(.separator())
-            // Lock / Unlock — show whichever applies to the current selection.
-            if anySelected({ !$0.isLocked }) { add(menu, "Lock", #selector(lockSelection(_:))) }
-            if anySelected({ $0.isLocked })  { add(menu, "Unlock", #selector(unlockSelection(_:))) }
+            let style = NSMenuItem(title: "Style and Effects", action: nil, keyEquivalent: "")
+            let styleMenu = NSMenu()
+            add(styleMenu, "Copy Effects", #selector(copyLayerStyle(_:)))
+            add(styleMenu, "Paste Effects", #selector(pasteLayerStyle(_:)))
+            add(styleMenu, "Copy Style", #selector(copyPaintStyle(_:)))
+            add(styleMenu, "Paste Style", #selector(pastePaintStyle(_:)))
+            add(styleMenu, "Copy Style & Effects", #selector(copyFullStyle(_:)))
+            add(styleMenu, "Paste Style & Effects", #selector(pasteFullStyle(_:)))
+            style.submenu = styleMenu
+            menu.addItem(style)
             menu.addItem(.separator())
             add(menu, "Group", #selector(groupSelection(_:)))
             add(menu, "Ungroup", #selector(ungroupSelection(_:)))
@@ -14311,10 +14502,14 @@ final class CanvasNSView: NSView {
                 menu.addItem(pathfinder)
             }
             menu.addItem(.separator())
-            add(menu, "Bring Forward", #selector(bringForward(_:)))
-            add(menu, "Send Backward", #selector(sendBackward(_:)))
-            add(menu, "Bring to Front", #selector(bringToFront(_:)))
-            add(menu, "Send to Back", #selector(sendToBack(_:)))
+            let arrange = NSMenuItem(title: "Arrange", action: nil, keyEquivalent: "")
+            let arrangeMenu = NSMenu()
+            add(arrangeMenu, LayerStackOrder.forward.rawValue, #selector(bringForward(_:)))
+            add(arrangeMenu, LayerStackOrder.backward.rawValue, #selector(sendBackward(_:)))
+            add(arrangeMenu, LayerStackOrder.front.rawValue, #selector(bringToFront(_:)))
+            add(arrangeMenu, LayerStackOrder.back.rawValue, #selector(sendToBack(_:)))
+            arrange.submenu = arrangeMenu
+            menu.addItem(arrange)
             menu.addItem(.separator())
             add(menu, "Flip Horizontal", #selector(flipHorizontalAction(_:)))
             add(menu, "Flip Vertical", #selector(flipVerticalAction(_:)))
@@ -14337,6 +14532,8 @@ final class CanvasNSView: NSView {
                 alignItem.submenu = sub
                 menu.addItem(alignItem)
             }
+            menu.addItem(.separator())
+            add(menu, "Delete", #selector(delete(_:)))
         } else if let board = hitTestArtboard(atViewPoint: p) {
             // Right-clicking a board selects it (unless already in a board set).
             if !(app?.selectedArtboardIDs.contains(board.id) ?? false) {
@@ -14344,9 +14541,10 @@ final class CanvasNSView: NSView {
                 app?.selectedNodeIDs = []
                 needsDisplay = true
             }
-            add(menu, "Rename", #selector(renameArtboardAction(_:)))
-            if let modes = artboardColorModeMenu(for: board) { menu.addItem(modes) }
+            add(menu, "Rename…", #selector(renameArtboardAction(_:)))
             add(menu, "Center in View", #selector(centerSelectionAction(_:)))
+            add(menu, "Duplicate Artboard", #selector(duplicateArtboardsAction(_:)))
+            if let modes = artboardColorModeMenu(for: board) { menu.addItem(modes) }
             add(menu, "Round to Pixel", #selector(roundToPixelAction(_:)))
             if (app?.selectedArtboardIDs.count ?? 0) >= 2 {
                 menu.addItem(.separator())
@@ -14369,10 +14567,8 @@ final class CanvasNSView: NSView {
             add(menu, "Cut", #selector(cut(_:)))
             add(menu, "Copy", #selector(copy(_:)))
             add(menu, "Paste", #selector(paste(_:)))
-            add(menu, "Duplicate", #selector(duplicateArtboardsAction(_:)))
             if let move = pageTransferMenuItem(title: "Move to Page", duplicate: false) { menu.addItem(move) }
             if let copy = pageTransferMenuItem(title: "Duplicate to Page", duplicate: true) { menu.addItem(copy) }
-            add(menu, "Delete", #selector(delete(_:)))
             if let askSanaa = sanaaPromptMenuItem() {
                 menu.addItem(.separator())
                 menu.addItem(askSanaa)
@@ -14381,12 +14577,15 @@ final class CanvasNSView: NSView {
                 menu.addItem(.separator())
                 menu.addItem(placeItem)
             }
+            menu.addItem(.separator())
+            add(menu, "Delete", #selector(delete(_:)))
         } else {
             add(menu, "Paste", #selector(paste(_:)))
+            add(menu, "Zoom to Fit", #selector(fitToScreen(_:)))
+            if isSourceScope { add(menu, "Fit Source to Artwork", #selector(fitSourceToArtworkAction(_:))) }
             if let placeItem = componentPlacementMenuItem(at: p) {
                 menu.addItem(placeItem)
             }
-            add(menu, "Fit to Screen", #selector(fitToScreen(_:)))
         }
         return menu
     }
@@ -14806,7 +15005,7 @@ extension CanvasNSView: NSMenuItemValidation {
             let pb = NSPasteboard.general
             return pb.data(forType: Self.nodePasteboardType) != nil
                 || pb.data(forType: Self.artboardPasteboardType) != nil
-                || canDrop(pb)   // external SVG / PDF / image / component (⌘V was disabled for these)
+                || canPasteExternalContent(pb)
         default:
             return true
         }

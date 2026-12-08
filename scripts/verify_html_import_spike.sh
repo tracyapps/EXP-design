@@ -71,6 +71,7 @@ if [[ "$which" == "all" || "$which" == "fixture1" ]]; then
     "$root/EXP [design]/Color/ColorMath.swift" \
     "$root/EXP [design]/Color/DesignLanguageIO.swift" \
     "$root/EXP [design]/Export/SemanticHTMLContract.swift" \
+    "$root/EXP [design]/Export/WebExportImages.swift" \
     "$root/EXP [design]/Export/SemanticHTMLExporter.swift" \
     "$root/EXP [design]/Export/HandoffPackageWriter.swift" \
     "$root/scripts/SemanticHTMLGoldenFixtureCheck.swift" \

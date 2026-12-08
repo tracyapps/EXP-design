@@ -207,10 +207,10 @@ struct LayersPanel: View {
                                 // broader canvas selection. Keyboard Duplicate
                                 // continues to operate on the full selection.
                                 onDuplicate: { duplicateLayers([$0]) },
-                                onCopy: { copyLayers(selectionOrRow($0)) },
-                                onDelete: { deleteLayers(selectionOrRow($0)) },
+                                onCopy: copyLayers,
+                                onDelete: deleteLayers,
                                 onCopyStyle: { copyStyleFromRow($0, mode: $1) },
-                                onPasteStyle: { pasteStyleToRows(selectionOrRow($0), mode: $1) },
+                                onPasteStyle: { pasteStyleToRows($0, mode: $1) },
                                 onSelect: { selectNested($0) }
                             )
                             // Flush rows (no extra vertical insets / separators) so the
@@ -628,7 +628,10 @@ struct LayersPanel: View {
         // not consistently move first-responder focus. Hand keyboard ownership to the
         // canvas after the click: arrows now nudge the layer just selected instead of
         // continuing to edit whatever Inspector field happened to own focus before.
-        sendCanvasAction("focusCanvasAction:")
+        let routed = sendCanvasAction("focusCanvasAction:")
+        if app.testingMode {
+            DiagnosticLog.shared.log("[EXP input] Layers selection time=\(NSApp.currentEvent?.timestamp ?? 0) flags=\(flags.rawValue) selectionCount=\(app.selectedNodeIDs.count) focusRouted=\(routed)")
+        }
     }
 
     // MARK: Grouping (front-of-stack first)
@@ -820,9 +823,6 @@ struct LayersPanel: View {
 
     /// For a right-clicked row: act on the whole selection if the row is part of it,
     /// otherwise just that one row (matches Finder / every layer list).
-    private func selectionOrRow(_ id: UUID) -> Set<UUID> {
-        app.selectedNodeIDs.contains(id) ? app.selectedNodeIDs : [id]
-    }
 
     /// Duplicate selected rows beside their originals, including rows nested in
     /// groups. A selected ancestor owns its whole subtree, so a selected child is
@@ -1283,10 +1283,10 @@ private struct LayerOutlineRow: View {
     let onToggleInstanceLayer: (UUID, UUID) -> Void
     let onDrop: (UUID, UUID, DropPlace) -> Void
     let onDuplicate: (UUID) -> Void
-    let onCopy: (UUID) -> Void
-    let onDelete: (UUID) -> Void
+    let onCopy: (Set<UUID>) -> Void
+    let onDelete: (Set<UUID>) -> Void
     let onCopyStyle: (UUID, AppearanceCopyMode) -> Void
-    let onPasteStyle: (UUID, AppearanceCopyMode) -> Void
+    let onPasteStyle: (Set<UUID>, AppearanceCopyMode) -> Void
     let onSelect: (UUID) -> Void
 
     private func displayName(_ n: Node) -> String {
@@ -1394,10 +1394,10 @@ private struct LayerOutlineRow: View {
                      { onSetInstanceState(node.id, $0) }
                  },
                  onDuplicate: { onDuplicate(node.id) },
-                 onCopy: { onCopy(node.id) },
-                 onDelete: { onDelete(node.id) },
+                 onCopy: onCopy,
+                 onDelete: onDelete,
                  onCopyStyle: { onCopyStyle(node.id, $0) },
-                 onPasteStyle: { onPasteStyle(node.id, $0) },
+                 onPasteStyle: onPasteStyle,
                  onEditComponent: instance.map { instance in
                      {
                          SourceEditorWindowManager.shared.open(
@@ -1500,20 +1500,43 @@ private struct LayerDropDelegate: DropDelegate {
 private struct LayerRowContextMenuEntry {
     let title: String?
     let enabled: Bool
+    let destructive: Bool
     let action: (() -> Void)?
     let children: [LayerRowContextMenuEntry]?
 
-    static let separator = LayerRowContextMenuEntry(title: nil, enabled: false, action: nil, children: nil)
+    static let separator = LayerRowContextMenuEntry(title: nil, enabled: false, destructive: false, action: nil, children: nil)
 
     static func action(_ title: String,
-                       enabled: Bool = true,
+                       enabled: Bool = true, destructive: Bool = false,
                        _ action: @escaping () -> Void) -> LayerRowContextMenuEntry {
-        LayerRowContextMenuEntry(title: title, enabled: enabled, action: action, children: nil)
+        LayerRowContextMenuEntry(title: title, enabled: enabled, destructive: destructive, action: action, children: nil)
     }
 
     static func submenu(_ title: String, children: [LayerRowContextMenuEntry]) -> LayerRowContextMenuEntry {
         LayerRowContextMenuEntry(title: title, enabled: !children.isEmpty,
-                                 action: nil, children: children)
+                                 destructive: false, action: nil, children: children)
+    }
+}
+
+/// Renders the same command list for keyboard and assistive invocation.
+private struct LayerRowContextMenuItems: View {
+    let entries: [LayerRowContextMenuEntry]
+
+    var body: some View {
+        ForEach(entries.indices, id: \.self) { index in
+            let entry = entries[index]
+            if let title = entry.title {
+                if let children = entry.children {
+                    Menu(title) { LayerRowContextMenuItems(entries: children) }
+                        .disabled(!entry.enabled)
+                } else if let action = entry.action {
+                    Button(title, role: entry.destructive ? .destructive : nil, action: action)
+                        .disabled(!entry.enabled)
+                }
+            } else {
+                Divider()
+            }
+        }
     }
 }
 
@@ -1562,6 +1585,7 @@ private final class LayerRowContextMenuView: NSView {
     }
 
     private func append(_ entries: [LayerRowContextMenuEntry], to menu: NSMenu) {
+        menu.autoenablesItems = false
         for entry in entries {
             guard let title = entry.title else {
                 menu.addItem(.separator())
@@ -1615,10 +1639,10 @@ private struct LayerRow: View {
     let onRenameComponent: ((String) -> Void)?
     let onSetComponentState: ((UUID?) -> Void)?
     let onDuplicate: () -> Void
-    let onCopy: () -> Void
-    let onDelete: () -> Void
+    let onCopy: (Set<UUID>) -> Void
+    let onDelete: (Set<UUID>) -> Void
     let onCopyStyle: (AppearanceCopyMode) -> Void
-    let onPasteStyle: (AppearanceCopyMode) -> Void
+    let onPasteStyle: (Set<UUID>, AppearanceCopyMode) -> Void
     let onEditComponent: (() -> Void)?
 
     @State private var editing = false
@@ -1721,39 +1745,7 @@ private struct LayerRow: View {
         // through to here because the name only claims the count:2 gesture.
         .onTapGesture { onSelect() }
         .onHover { hovering = $0 }
-        .contextMenu {
-            if let onEditComponent {
-                Button("Edit Component", action: onEditComponent)
-                Button("Rename Component…") { beginComponentRename() }
-                Divider()
-            }
-            Button("Rename") { beginRename() }
-            Button("Center in Canvas") { centerInCanvas() }
-            Divider()
-            Button("Copy") { onCopy() }
-            Button("Duplicate") { onDuplicate() }
-            if !pageDestinations.isEmpty {
-                Menu("Move to Page") {
-                    ForEach(pageDestinations) { page in
-                        Button(page.name) { transfer(to: page.id, duplicate: false) }
-                    }
-                }
-                Menu("Duplicate to Page") {
-                    ForEach(pageDestinations) { page in
-                        Button(page.name) { transfer(to: page.id, duplicate: true) }
-                    }
-                }
-            }
-            Divider()
-            ForEach(AppearanceCopyMode.allCases, id: \.self) { mode in
-                Button("Copy " + mode.title) { onCopyStyle(mode) }
-                    .disabled(mode == .paint && node.layerPaintStyle == nil)
-                Button("Paste " + mode.title) { onPasteStyle(mode) }
-                    .disabled(app.copiedAppearance(for: mode) == nil || (mode == .paint && node.layerPaintStyle == nil))
-            }
-            Divider()
-            Button("Delete", role: .destructive) { onDelete() }
-        }
+        .contextMenu { LayerRowContextMenuItems(entries: contextMenuEntries) }
         // Nested outline rows live inside one native List row. SwiftUI hoists a
         // contextMenu from that recursive subtree to the enclosing List cell, so
         // a secondary-click on a child can incorrectly run the GROUP row's menu.
@@ -1775,22 +1767,17 @@ private struct LayerRow: View {
         let transferSelection = app.selectedNodeIDs.contains(node.id)
             ? app.selectedNodeIDs
             : Set([node.id])
+        if node.isLocked { entries.append(.action("Unlock", onToggleLock)) }
+        entries.append(.action("Copy") { onCopy(transferSelection) })
+        entries.append(.action("Duplicate Layer", onDuplicate))
+        entries.append(.action("Center in Canvas") { centerInCanvas() })
+        if !node.isLocked { entries.append(.action("Lock", onToggleLock)) }
+        entries.append(.separator)
+        entries.append(.action("Rename…") { beginRename() })
         if let onEditComponent {
             entries.append(.action("Edit Component", onEditComponent))
             entries.append(.action("Rename Component…") { beginComponentRename() })
-            entries.append(.separator)
         }
-        entries.append(.action("Rename") { beginRename() })
-        entries.append(.action("Center in Canvas") { centerInCanvas() })
-        // BUG-033: the lock had NO context-menu entry at all — for locked or
-        // unlocked rows — so the row button was the only route and a locked layer
-        // read as a dead end. Always ENABLED, including on a locked row: being
-        // un-actionable is the point of a lock, being un-UNLOCKABLE is a trap.
-        // Title states what the command will do to the row that was right-clicked.
-        entries.append(.action(node.isLocked ? "Unlock" : "Lock", onToggleLock))
-        entries.append(.separator)
-        entries.append(.action("Copy", onCopy))
-        entries.append(.action("Duplicate", onDuplicate))
         if !pageDestinations.isEmpty {
             entries.append(.submenu("Move to Page", children: pageDestinations.map { page in
                 .action(page.name) {
@@ -1803,15 +1790,16 @@ private struct LayerRow: View {
                 }
             }))
         }
-        entries.append(.separator)
-        for mode in AppearanceCopyMode.allCases {
+        let appearance = AppearanceCopyMode.allCases.flatMap { mode -> [LayerRowContextMenuEntry] in
             let compatible = mode != .paint || node.layerPaintStyle != nil
-            entries.append(.action("Copy " + mode.title, enabled: compatible) { onCopyStyle(mode) })
-            entries.append(.action("Paste " + mode.title,
-                enabled: compatible && app.copiedAppearance(for: mode) != nil) { onPasteStyle(mode) })
+            return [.action("Copy " + mode.title, enabled: compatible) { onCopyStyle(mode) },
+                    .action("Paste " + mode.title, enabled: compatible && app.copiedAppearance(for: mode) != nil) {
+                        onPasteStyle(transferSelection, mode)
+                    }]
         }
+        entries.append(.submenu("Style and Effects", children: appearance))
         entries.append(.separator)
-        entries.append(.action("Delete", onDelete))
+        entries.append(.action("Delete", destructive: true) { onDelete(transferSelection) })
         return entries
     }
 
@@ -1821,17 +1809,7 @@ private struct LayerRow: View {
         return document.model.pages.filter { $0.id != active }
     }
 
-    private func transfer(to pageID: UUID,
-                          duplicate: Bool,
-                          selection requestedSelection: Set<UUID>? = nil) {
-        let selection: Set<UUID>
-        if let requestedSelection {
-            selection = requestedSelection
-        } else if app.selectedNodeIDs.contains(node.id) {
-            selection = app.selectedNodeIDs
-        } else {
-            selection = [node.id]
-        }
+    private func transfer(to pageID: UUID, duplicate: Bool, selection: Set<UUID>) {
         if app.selectedNodeIDs != selection {
             app.selectedNodeIDs = selection
         }

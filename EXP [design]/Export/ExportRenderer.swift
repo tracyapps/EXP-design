@@ -1272,6 +1272,16 @@ final class ExportRenderView: NSView {
             draw()
             target.restoreGState()
         }
+        let imageCastsFromAlpha: Bool
+        if enabled.contains(where: { $0.kind == .dropShadow }),
+           case .image(let image) = node.content {
+            imageCastsFromAlpha = NSImage(data: image.data)?
+                .cgImage(forProposedRect: nil, context: nil, hints: nil)
+                .map(EffectsRender.imageHasAlpha) ?? true
+        } else {
+            imageCastsFromAlpha = false
+        }
+        let dropShadowSilhouette = imageCastsFromAlpha ? nil : sil
         for e in enabled where e.kind == .dropShadow {
             if e.preserveTransparency {
                 // The knockout's .destinationOut is honored only in bitmap
@@ -1279,9 +1289,10 @@ final class ExportRenderView: NSView {
                 // it in the PDF context this path renders into, leaving the
                 // shadow under semi-transparent fills. Render offscreen, where
                 // it works, and composite the raster back.
-                drawExportKnockoutShadow(e, node: node, rect: rect, sil: sil,
+                drawExportKnockoutShadow(e, node: node, rect: rect, sil: dropShadowSilhouette,
+                                         hideCaster: imageCastsFromAlpha,
                                          in: ctx, withDissolveMasks: withDissolveMasks)
-            } else if let s = sil {
+            } else if let s = dropShadowSilhouette {
                 let outset = s.path(spread: CGFloat(e.spread))
                 EffectsRender.drawDropShadow(e, scale: 1, in: ctx,
                                              castBounds: outset.boundingBoxOfPath) {
@@ -1290,7 +1301,8 @@ final class ExportRenderView: NSView {
                     }
                 }
             } else {
-                EffectsRender.drawDropShadow(e, scale: 1, in: ctx, castBounds: rect) {
+                EffectsRender.drawDropShadow(e, scale: 1, in: ctx, castBounds: rect,
+                                             hideCaster: imageCastsFromAlpha) {
                     withDissolveMasks(ctx) { self.drawExportNodeContent(node, rect: rect, in: ctx) }
                 }
             }
@@ -1402,7 +1414,7 @@ final class ExportRenderView: NSView {
     /// user space matches the caller's, so `rect`, silhouettes, and dissolve
     /// masks all apply unchanged.
     private func drawExportKnockoutShadow(_ e: Effect, node: Node, rect: CGRect,
-                                          sil: Silhouette?, in ctx: CGContext,
+                                          sil: Silhouette?, hideCaster: Bool, in ctx: CGContext,
                                           withDissolveMasks: @escaping (CGContext, () -> Void) -> Void) {
         let castBounds: CGRect
         if let s = sil { castBounds = s.path(spread: CGFloat(e.spread)).boundingBoxOfPath }
@@ -1434,7 +1446,7 @@ final class ExportRenderView: NSView {
                     }
                 }
             } else {
-                EffectsRender.drawDropShadow(e, scale: 1, in: ctx, castBounds: rect,
+                EffectsRender.drawDropShadow(e, scale: 1, in: ctx, castBounds: rect, hideCaster: hideCaster,
                                              knockout: {
                     withDissolveMasks(ctx) { self.drawExportNodeContent(node, rect: rect, in: ctx) }
                 }) {
@@ -1463,7 +1475,7 @@ final class ExportRenderView: NSView {
                 }
             }
         } else {
-            EffectsRender.drawDropShadow(e, scale: 1, in: bitmap, castBounds: rect,
+            EffectsRender.drawDropShadow(e, scale: 1, in: bitmap, castBounds: rect, hideCaster: hideCaster,
                                          knockout: {
                 withDissolveMasks(bitmap) { self.drawExportNodeContent(node, rect: rect, in: bitmap) }
             }) {
@@ -1756,11 +1768,8 @@ final class ExportRenderView: NSView {
         return bitmap.makeImage()
     }
 
-    /// ONE path-data serializer for every exporter (BUG-062). The SVG `<clipPath>`,
-    /// and the semantic-HTML `clip-path: path(...)` serialize the SAME
-    /// `appendExportSilhouette` output through this function, so the three
-    /// surfaces cannot drift — same grammar (SVG path data doubles verbatim as
-    /// CSS `path()` syntax), same number precision, same nonzero winding.
+    /// Serializes the shared mask silhouette for the SVG and HTML exporters
+    /// (BUG-062). The path data also works directly in CSS `path()` for CodePen.
     static func exportPathData(_ path: CGPath) -> String {
         // CGPath.applyWithBlock takes a @convention(block) closure; a reference
         // box keeps the accumulation unambiguous under strict concurrency rather

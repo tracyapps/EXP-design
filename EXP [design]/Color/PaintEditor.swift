@@ -31,7 +31,12 @@ struct PaintWell: View {
         HStack(spacing: 8) {
             Text(label).font(.callout)
             Spacer(minLength: 8)
-            Button { showing.toggle() } label: {
+            Button {
+                showing.toggle()
+                if PanelHub.shared.activeApp?.testingMode == true {
+                    DiagnosticLog.shared.log("[EXP input] paint well activated time=\(NSApp.currentEvent?.timestamp ?? 0) showing=\(showing)")
+                }
+            } label: {
                 PaintSwatch(paint: paint).frame(width: 40, height: 18)
             }
             .buttonStyle(.plain)
@@ -334,12 +339,23 @@ struct PaintEditor: View {
     private var gradientEditor: some View {
         GradientBar(gradient: gradientBinding, selectedID: activeSelectedStopID)
             .frame(height: 26)
+        HStack {
+            Picker("Gradient stop", selection: activeSelectedStopID) {
+                ForEach(Array(gradientBinding.wrappedValue.sortedStops.enumerated()), id: \.element.id) { index, stop in
+                    Text("Stop \(index + 1) · \(stop.position.formatted(.percent.precision(.fractionLength(0))))")
+                        .tag(Optional(stop.id))
+                }
+            }
+            Button("Add Gradient Stop", systemImage: "plus", action: addGradientStop)
+                .labelStyle(.iconOnly)
+                .help("Add a stop in the widest gap")
+        }
 
         // Selected-stop controls
         if let id = activeSelectedStopID.wrappedValue,
            let idx = gradientBinding.wrappedValue.stops.firstIndex(where: { $0.id == id }) {
             HStack(spacing: 8) {
-                ColorWell(label: "Stop", color: stopColorBinding(idx), supportsOpacity: supportsOpacity, showsDesignLanguageLink: showsDesignLanguageLink)
+                ColorWell(label: "Color", color: stopColorBinding(idx), supportsOpacity: supportsOpacity, showsDesignLanguageLink: showsDesignLanguageLink)
                 Button {
                     deleteStop(id)
                 } label: { Image(systemName: "trash") }
@@ -502,6 +518,19 @@ struct PaintEditor: View {
         g.stops.removeAll { $0.id == id }
         gradientBinding.wrappedValue = g
         activeSelectedStopID.wrappedValue = g.sortedStops.first?.id
+    }
+
+    private func addGradientStop() {
+        var gradient = gradientBinding.wrappedValue
+        let positions = [0] + gradient.sortedStops.map(\.position) + [1]
+        guard let gap = zip(positions, positions.dropFirst()).max(by: {
+            $0.1 - $0.0 < $1.1 - $1.0
+        }), gap.1 > gap.0 else { return }
+        let position = (gap.0 + gap.1) / 2
+        let stop = GradientStop(color: gradient.color(at: position), position: position)
+        gradient.stops.append(stop)
+        gradientBinding.wrappedValue = gradient
+        activeSelectedStopID.wrappedValue = stop.id
     }
 
     // MARK: Mode switching (converts the Paint)
@@ -755,8 +784,10 @@ private struct GradientBar: View {
     }
 
     private func nearestStop(to pos: Double, within tol: Double) -> UUID? {
-        gradient.stops.min(by: { abs($0.position - pos) < abs($1.position - pos) })
-            .flatMap { abs($0.position - pos) <= tol ? $0.id : nil }
+        guard let nearest = gradient.stops.min(by: { abs($0.position - pos) < abs($1.position - pos) }),
+              abs(nearest.position - pos) <= tol else { return nil }
+        let selected = gradient.stops.first { $0.id == selectedID }
+        return selected?.position == nearest.position ? selected?.id : nearest.id
     }
 
     @discardableResult
@@ -971,8 +1002,16 @@ private struct PersistentPaintPopover<Content: View>: NSViewRepresentable {
         // `editingContextChanged()`, so clicking empty canvas still closes it.
         var view = window.contentView?.hitTest(event.locationInWindow)
         while let v = view {
-            if v is CanvasNSView { return }
+            if v is CanvasNSView {
+                if PanelHub.shared.activeApp?.testingMode == true {
+                    DiagnosticLog.shared.log("[EXP input] paint kept for canvas click time=\(event.timestamp)")
+                }
+                return
+            }
             view = v.superview
+        }
+        if PanelHub.shared.activeApp?.testingMode == true {
+            DiagnosticLog.shared.log("[EXP input] paint dismissed on outside click time=\(event.timestamp)")
         }
         dismiss()
     }

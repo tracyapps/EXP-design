@@ -24,6 +24,7 @@
 import AppKit
 import CoreImage
 import CoreGraphics
+import ImageIO
 
 /// The outline a shape casts a shadow from, plus spread-grown/shrunk variants.
 /// Space-agnostic (the caller builds it in view or local coordinates).
@@ -268,10 +269,23 @@ enum EffectsRender {
     /// would silently lose imported data.
     ///
     /// Keep in sync with `CanvasNSView.nodeSilhouette`.
-    static func previewsSpread(_ node: Node) -> Bool {
+    static func previewsSpread(_ node: Node, kind: Effect.Kind) -> Bool {
         switch node.content {
-        case .rectangle, .ellipse, .image: return true
+        case .rectangle, .ellipse: return true
+        case .image(let image):
+            guard kind == .dropShadow else { return true }
+            guard let source = CGImageSourceCreateWithData(image.data as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let hasAlpha = properties[kCGImagePropertyHasAlpha] as? Bool else { return true }
+            return !hasAlpha
         default: return false
+        }
+    }
+
+    static func imageHasAlpha(_ image: CGImage) -> Bool {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return false
+        default: return true
         }
     }
 
@@ -385,6 +399,7 @@ enum EffectsRender {
     /// ExportRenderer.drawExportKnockoutShadow).
     static func drawDropShadow(_ e: Effect, scale: CGFloat, in ctx: CGContext,
                                castBounds: CGRect? = nil,
+                               hideCaster: Bool = false,
                                knockout: (() -> Void)? = nil, caster: () -> Void) {
         guard e.isEnabled, e.kind == .dropShadow else { return }
         ctx.saveGState()
@@ -397,15 +412,50 @@ enum EffectsRender {
             let pad = blurPx + (abs(e.dx) + abs(e.dy)) * scale + 8
             ctx.clip(to: b.insetBy(dx: -pad, dy: -pad))
         }
+        let offset = CGSize(width: e.dx * scale, height: -e.dy * scale)
+        func drawCasterWithShadow() {
+            // For a translucent bitmap, stamping the source a second time
+            // would increase its opacity. Move the caster just beyond the clip
+            // and compensate in the shadow's base-space offset. This leaves a
+            // shadow-only layer without an additional bitmap or GPU filter.
+            var shift: CGFloat = 0
+            var sourceRegion: CGRect?
+            if hideCaster, let castBounds {
+                let clip = ctx.boundingBoxOfClipPath
+                guard !clip.isNull, !clip.isInfinite, !clip.isEmpty else { return }
+                let transform = ctx.ctm
+                let inverse = transform.inverted()
+                let reach = CGSize(width: abs(offset.width) + blurPx + 8,
+                                   height: abs(offset.height) + blurPx + 8)
+                let padX = abs(inverse.a) * reach.width + abs(inverse.c) * reach.height
+                let padY = abs(inverse.b) * reach.width + abs(inverse.d) * reach.height
+                let source = castBounds.intersection(clip.insetBy(dx: -padX, dy: -padY))
+                guard !source.isNull, !source.isEmpty else { return }
+                sourceRegion = source
+                let right = clip.maxX - source.minX + 1
+                let left = clip.minX - source.maxX - 1
+                shift = abs(left) < abs(right) ? left : right
+            }
+            let translation = shift == 0 ? .zero : CGSize(width: shift, height: 0).applying(ctx.ctm)
+            ctx.setShadow(offset: CGSize(width: offset.width - translation.width,
+                                         height: offset.height - translation.height),
+                          blur: blurPx, color: PaintRender.nsColor(e.color).cgColor)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            if let sourceRegion {
+                ctx.saveGState()
+                ctx.translateBy(x: shift, y: 0)
+                ctx.clip(to: sourceRegion)
+                caster()
+                ctx.restoreGState()
+            } else {
+                caster()
+            }
+            ctx.endTransparencyLayer()
+        }
         if e.preserveTransparency, let knockout {
             // Outer layer: (shadowed caster) − (object's own pixels).
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            ctx.setShadow(offset: CGSize(width: e.dx * scale, height: -e.dy * scale),
-                          blur: blurPx,
-                          color: PaintRender.nsColor(e.color).cgColor)
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            caster()
-            ctx.endTransparencyLayer()
+            drawCasterWithShadow()
             // Punch: clear the shadow state, then erase the object's footprint
             // from the layer (grouped so overlapping punch drawing acts once).
             ctx.setShadow(offset: .zero, blur: 0, color: nil)
@@ -415,12 +465,7 @@ enum EffectsRender {
             ctx.endTransparencyLayer()
             ctx.endTransparencyLayer()
         } else {
-            ctx.setShadow(offset: CGSize(width: e.dx * scale, height: -e.dy * scale),
-                          blur: blurPx,
-                          color: PaintRender.nsColor(e.color).cgColor)
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            caster()
-            ctx.endTransparencyLayer()
+            drawCasterWithShadow()
         }
         ctx.restoreGState()
     }

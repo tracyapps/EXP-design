@@ -14,9 +14,10 @@ xcrun swiftc \
   "$root/EXP [design]/Color/EffectsRender.swift" \
   "$root/EXP [design]/Color/PaintRender.swift" \
   "$root/EXP [design]/Color/TurbulenceNoise.swift" \
+  "$root/EXP [design]/Canvas/CanvasImageAlpha.swift" \
   "$root/EXP [design]/UI/Typography.swift" \
   "$root/EXP [design]/Export/ExportRenderer.swift" \
   "$root/scripts/EffectExportCoverageCheck.swift" \
   -o "$scratch/effect-export-coverage-check"
 
-"$scratch/effect-export-coverage-check"
+"$scratch/effect-export-coverage-check" "$@"

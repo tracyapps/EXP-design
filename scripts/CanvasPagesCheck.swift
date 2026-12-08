@@ -20,6 +20,7 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 private enum CanvasPagesCheck {
     static func main() throws {
+        checkLayerOrder()
         let left = Node(name: "Left", frame: CGRect(x: 10, y: 10, width: 20, height: 20),
                         content: .rectangle(RectangleShape()))
         let right = Node(name: "Right", frame: CGRect(x: 40, y: 10, width: 20, height: 20),
@@ -198,5 +199,62 @@ private enum CanvasPagesCheck {
                 "legacy single-canvas document did not migrate into Page 1")
 
         print("ok: canvas pages isolate and persist hysteretic group/mask ownership, avoid loose wall artwork during automatic artboard placement, deep-duplicate, round-trip, and migrate v2 documents")
+    }
+
+    private static func checkLayerOrder() {
+        let a = Artboard(name: "A", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        // B overlaps A. Keep other section slots fixed even when they could overlap in the render.
+        let b = Artboard(name: "B", frame: CGRect(x: 50, y: 0, width: 100, height: 100))
+        func shape(_ name: String, x: CGFloat, owner: UUID? = nil) -> Node {
+            Node(name: name, frame: CGRect(x: x, y: 10, width: 10, height: 10),
+                 artboardID: owner, content: .rectangle(RectangleShape()))
+        }
+        let a1 = shape("A1", x: 58, owner: a.id)
+        let a2 = shape("A2", x: 58, owner: a.id)
+        let a3 = shape("A3", x: 58, owner: a.id)
+        let b1 = shape("B1", x: 58, owner: b.id)
+        let wall1 = shape("Wall 1", x: 200)
+        let wall2 = shape("Wall 2", x: 210)
+        let c1 = shape("Child 1", x: 10)
+        let c2 = shape("Child 2", x: 10)
+        let group = Node(name: "Group", frame: CGRect(x: 70, y: 10, width: 30, height: 30),
+                         artboardID: b.id, content: .group(children: [c1, c2]))
+        let original = [a1, b1, wall1, a2, group, wall2, a3]
+        let model = Document(artboards: [a, b], nodes: original)
+        let pageID = model.pages.first?.id
+        func section(_ node: Node) -> UUID? { model.owningArtboard(of: node, on: pageID)?.id }
+        require(section(a1) == a.id && section(b1) == b.id && section(wall1) == nil,
+                "layer-order fixture must have independent overlapping artboard stacks and a Wall stack")
+
+        var nodes = original
+        require(LayerStackOrder.forward.apply(to: &nodes, selection: [a1.id, wall1.id, c1.id], rootSection: section),
+                "one step must change three independent stacks")
+        require(nodes.map(\.id) == [a2.id, b1.id, wall2.id, a1.id, group.id, wall1.id, a3.id],
+                "steps moved a layer across the wrong stack slot")
+        if case .group(let children) = nodes[4].content {
+            require(children.map(\.id) == [c2.id, c1.id], "nested selection must step within its group")
+        } else {
+            require(false, "reorder changed group content")
+        }
+        require(LayerStackOrder.backward.apply(to: &nodes, selection: [a1.id, wall1.id, c1.id], rootSection: section),
+                "backward must reverse the three scoped steps")
+        require(nodes.map(\.id) == original.map(\.id), "reverse steps did not restore original slots")
+        require(LayerStackOrder.front.apply(to: &nodes, selection: [a1.id, a2.id], rootSection: section),
+                "bring to front must move the selection to the end of the artboard stack")
+        require(nodes.map(\.id) == [a3.id, b1.id, wall1.id, a1.id, group.id, wall2.id, a2.id],
+                "bring to front altered the relative order of the selection or independent stack slots")
+        require(!LayerStackOrder.front.apply(to: &nodes, selection: [a1.id, a2.id], rootSection: section),
+                "an already-front selection must be a no-op")
+        require(!LayerStackOrder.backward.apply(to: &nodes, selection: [b1.id], rootSection: section),
+                "the first layer has no backward step within its stack")
+        require(LayerStackOrder.back.apply(to: &nodes, selection: [a1.id, a2.id], rootSection: section),
+                "send to back must move the selection to the start of the artboard stack")
+        require(nodes.map(\.id) == original.map(\.id), "send to back altered unrelated slots")
+
+        var sourceNodes = [c1, c2]
+        require(LayerStackOrder.forward.apply(to: &sourceNodes, selection: [c1.id]),
+                "source and pattern editors must keep their single root stack")
+        require(sourceNodes.map(\.id) == [c2.id, c1.id], "source order did not change")
+        print("ok: layer order steps and extremes stay within visible stacks and groups, with boundary no-ops")
     }
 }

@@ -1755,7 +1755,7 @@ struct WindowMenuModel {
     var toggleLeft: () -> Void
     var toggleRight: () -> Void
     /// The panels listed in the menu, in order.
-    static let panelOrder: [PanelID] = [.layers, .properties, .components, .designLanguage, .handoff, .sanaa]
+    static let panelOrder: [PanelID] = [.layers, .properties, .components, .patterns, .designLanguage, .handoff, .sanaa]
 }
 
 private struct WindowMenuKey: FocusedValueKey { typealias Value = WindowMenuModel }

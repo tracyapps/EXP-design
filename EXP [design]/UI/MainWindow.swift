@@ -1276,7 +1276,7 @@ enum ToolShortcuts {
         "r": "rectangleToolAction:", "o": "ellipseToolAction:",
         "g": "polygonToolAction:", "l": "lineToolAction:",
         "f": "artboardToolAction:", "h": "panToolAction:",
-        "k": "knifeToolAction:",
+        "k": "knifeToolAction:", "n": "pencilToolAction:",
     ]
 
     static func install() {
@@ -3924,15 +3924,17 @@ struct RightPanel: View {
     // MARK: Effects (drop / inner shadow) — applies to any node type
 
     /// BUG-034 Stage 1. SVG export applies shadow spread to every node type; the
-    /// canvas can only grow rectangle, ellipse and image outlines today. Where the
+    /// canvas can only grow some outlines today. Where the
     /// two disagree, say so — a preview that quietly differs from the exported file
     /// is the thing this tool exists to prevent. Text, not colour, carries the
     /// message (WCAG 2.1 AA §1.4.1), and it reuses the established tertiary caption
     /// token rather than introducing a new colour; that token's contrast was NOT
     /// re-measured for this change.
     @ViewBuilder
-    private func spreadNotPreviewedNote() -> some View {
-        Label("Spread isn\u{2019}t previewed on this shape yet \u{2014} the canvas can only grow rectangle, ellipse and image outlines. The value is kept, and it IS applied in SVG export.",
+    private func spreadNotPreviewedNote(kind: Effect.Kind) -> some View {
+        Label(kind == .dropShadow
+              ? "This layer uses its original outline for the shadow preview. SVG export applies the saved spread value."
+              : "This layer uses its original outline for the inner shadow preview.",
               systemImage: "info.circle")
             .font(.caption)
             .foregroundStyle(EXPColor.textTertiary)
@@ -4140,8 +4142,8 @@ struct RightPanel: View {
             if effect.kind == .dropShadow || effect.kind == .innerShadow,
                effect.spread != 0,
                let node = selectedNode,
-               !EffectsRender.previewsSpread(node) {
-                spreadNotPreviewedNote()
+               !EffectsRender.previewsSpread(node, kind: effect.kind) {
+                spreadNotPreviewedNote(kind: effect.kind)
             }
             if effect.kind == .dropShadow {
                 Toggle("Preserve transparency", isOn: effectPreserveTransparencyBinding(idx))

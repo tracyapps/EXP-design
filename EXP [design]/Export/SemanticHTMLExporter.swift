@@ -10,6 +10,7 @@
 import Foundation
 import AppKit
 import CoreGraphics
+import CryptoKit
 
 struct SemanticHTMLArtifact: Sendable {
     var path: String
@@ -45,6 +46,43 @@ struct SemanticHTMLBundle: Sendable {
     var emittedNodeCount: Int
     var omittedWallNodeCount: Int
     var fidelityIssues: [SemanticHTMLFidelityIssue]
+    /// Lower bound at the image that exceeded a caller's limit. No artifacts
+    /// are produced when this is set.
+    var inlineImageBytesOverBudget: Int? = nil
+}
+
+enum SemanticHTMLImageOutput {
+    case files
+    case inline(maximumBytes: Int)
+}
+
+private struct WebImageLayer {
+    let name: String
+    let data: Data
+    var size: CGSize
+
+    var request: WebExportImages.Request { .init(data: data, placedSize: size) }
+}
+
+private struct WebImageFiles {
+    private var paths: [Data: String] = [:]
+    private(set) var artifacts: [SemanticHTMLArtifact] = []
+
+    mutating func add(_ layer: WebImageLayer, plan: WebExportImages.Plan?) -> String {
+        let replacement = plan?.replacement(for: layer.request)
+        let data = replacement?.data ?? layer.data
+        if let path = paths[data] { return path }
+        let type = replacement?.mediaType ?? WebExportImages.mediaType(data)
+        let ext = WebExportImages.fileExtension(for: type)
+        let slug = SemanticHTMLIdentity.slug(layer.name, fallback: "image")
+        let name = String(decoding: slug.utf8.prefix(80), as: UTF8.self)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let path = "assets/\(name)-\(digest).\(ext)"
+        paths[data] = path
+        artifacts.append(.init(path: "html/\(path)", role: "semantic-image",
+                               mediaType: type, data: data))
+        return path
+    }
 }
 
 struct SemanticHTMLExporter {
@@ -52,11 +90,42 @@ struct SemanticHTMLExporter {
 
     let document: Document
 
+    /// Uses the same CSS traversal as the export, including instance states.
+    /// Measuring never base64-encodes the originals.
+    func imageRequests(artboardIDs: Set<UUID>? = nil,
+                       imageOutput: SemanticHTMLImageOutput = .files) -> [WebExportImages.Request] {
+        var css = CSSWriter(document: document, imageOutput: imageOutput, collectingImages: true)
+        var fileRequests: [WebExportImages.Request] = []
+        for page in document.pages {
+            for artboard in page.artboards where artboardIDs?.contains(artboard.id) ?? true {
+                css.append(artboard: artboard, topLevelNodes: ownedNodes(artboard, on: page))
+                fileRequests.append(contentsOf: css.fileImages.map { $0.layer.request })
+            }
+        }
+        return fileRequests + css.imageRequests
+    }
+
+    private func ownedNodes(_ artboard: Artboard, on page: CanvasPage) -> [(offset: Int, element: Node)] {
+        page.nodes.enumerated().filter {
+            document.owningArtboard(of: $0.element, on: page.id)?.id == artboard.id
+        }
+    }
+
     /// A nil filter preserves the full-package behavior. Connectors such as
     /// CodePen can request one explicit board without leaking unrelated
     /// canvases or generating unused CSS.
-    func makeBundle(artboardIDs: Set<UUID>? = nil) -> SemanticHTMLBundle {
-        var css = CSSWriter(document: document)
+    func makeBundle(artboardIDs: Set<UUID>? = nil,
+                    imageOutput: SemanticHTMLImageOutput = .files,
+                    images: WebExportImages.Mode = .optimize) -> SemanticHTMLBundle {
+        let plan: WebExportImages.Plan?
+        switch images {
+        case .optimize:
+            plan = WebExportImages.prepare(imageRequests(artboardIDs: artboardIDs, imageOutput: imageOutput))
+        case .original: plan = nil
+        case .prepared(let prepared): plan = prepared
+        }
+        var css = CSSWriter(document: document, imageOutput: imageOutput, imagePlan: plan)
+        var imageFiles = WebImageFiles()
         var artifacts: [SemanticHTMLArtifact] = []
         var pages: [String] = []
         var emittedNodeCount = 0
@@ -65,12 +134,20 @@ struct SemanticHTMLExporter {
         for canvasPage in document.pages {
             for artboard in canvasPage.artboards {
                 if let artboardIDs, !artboardIDs.contains(artboard.id) { continue }
-                let owned = canvasPage.nodes.enumerated().filter {
-                    document.owningArtboard(of: $0.element, on: canvasPage.id)?.id == artboard.id
+                let owned = ownedNodes(artboard, on: canvasPage)
+                css.append(artboard: artboard, topLevelNodes: owned)
+                if let bytes = css.inlineImageBytesOverBudget {
+                    return SemanticHTMLBundle(artifacts: [], pagePaths: [],
+                                              emittedNodeCount: 0, omittedWallNodeCount: 0,
+                                              fidelityIssues: [], inlineImageBytesOverBudget: bytes)
+                }
+                var imagePaths: [String: String] = [:]
+                for (id, layer) in css.fileImages {
+                    imagePaths[id] = imageFiles.add(layer, plan: plan)
                 }
                 let page = HTMLWriter(document: document, artboard: artboard,
-                                      topLevelNodes: owned).render()
-                css.append(artboard: artboard, topLevelNodes: owned)
+                                      topLevelNodes: owned, imagePaths: imagePaths,
+                                      clipIDsByPath: css.clipIDsByPath).render()
                 let filename = SemanticHTMLIdentity.artboardFilename(name: artboard.name, id: artboard.id)
                 let path = "html/\(filename)"
                 pages.append(path)
@@ -88,6 +165,7 @@ struct SemanticHTMLExporter {
         }
         artifacts.insert(.init(path: "html/styles.css", role: "semantic-stylesheet",
                                mediaType: "text/css", data: Data(css.render().utf8)), at: 0)
+        artifacts.append(contentsOf: imageFiles.artifacts)
         return SemanticHTMLBundle(artifacts: artifacts, pagePaths: pages,
                                   emittedNodeCount: emittedNodeCount,
                                   omittedWallNodeCount: omitted,
@@ -113,6 +191,8 @@ private struct HTMLWriter {
     let document: Document
     let artboard: Artboard
     let topLevelNodes: [(offset: Int, element: Node)]
+    let imagePaths: [String: String]
+    let clipIDsByPath: [String: String]
 
     func render() -> (html: String, nodeCount: Int,
                       issues: [SemanticHTMLFidelityIssue]) {
@@ -149,6 +229,18 @@ private struct HTMLWriter {
         let rootID = SemanticHTMLIdentity.artboardDOMID(artboard.id)
         let rootName = SemanticHTMLEscape.attribute(artboard.name)
 
+        let clips = clipIDsByPath.sorted { $0.value < $1.value }.map { path, id in
+            "      <clipPath id=\"\(id)\" clipPathUnits=\"userSpaceOnUse\"><path d=\"\(path)\"></path></clipPath>"
+        }
+        let clipDefinitions = clips.isEmpty ? "" : """
+          <svg width="0" height="0" aria-hidden="true" focusable="false" style="position: absolute">
+            <defs>
+        \(clips.joined(separator: "\n"))
+            </defs>
+          </svg>
+
+        """
+
         let html = """
         <!doctype html>
         <html lang="und">
@@ -159,7 +251,7 @@ private struct HTMLWriter {
           <link rel="stylesheet" href="styles.css">
         </head>
         <body>
-        \(comment)  <div id="\(rootID)" class="exp-artboard" data-exp-artboard-id="\(artboard.id.uuidString.lowercased())" data-exp-name="\(rootName)">
+        \(clipDefinitions)\(comment)  <div id="\(rootID)" class="exp-artboard" data-exp-artboard-id="\(artboard.id.uuidString.lowercased())" data-exp-name="\(rootName)">
         \(nodeHTML)
           </div>
         </body>
@@ -444,6 +536,17 @@ private struct HTMLWriter {
             append(relationships, to: &attrs)
             let tag = phrasingOnly ? "span" : "div"
             return "\(indent)<\(tag)\(attributes(attrs))>\(svg(path: path, domID: id, size: node.frame.size))</\(tag)>"
+
+        case .image where imagePaths[id] != nil:
+            var attrs = common
+            attrs.append(Attribute(name: "class", value: "exp-node exp-image"))
+            attrs.append(Attribute(name: "data-exp-content", value: "image"))
+            attrs.append(Attribute(name: "src", value: imagePaths[id]))
+            // Image layers are presentation-only in this model. A component
+            // that gives an image meaning supplies the accessible name.
+            attrs.append(Attribute(name: "alt", value: ""))
+            append(relationships, to: &attrs)
+            return "\(indent)<img\(attributes(attrs))>"
 
         default:
             let kind = contentName(node.content)
@@ -748,7 +851,7 @@ private struct HTMLWriter {
         }
         // BUG-062: `maskClippingApproximation` is retired. The mask group's
         // authored silhouette now reaches the browser verbatim as
-        // `clip-path: path(...)` — same silhouette construction, same nonzero
+        // CSS clip-path — same silhouette construction, same nonzero
         // winding, as the SVG and raster exporters. A group whose mask shapes
         // are all hidden clips nothing, matching both other exporters.
         if node.isMaskShape {
@@ -800,9 +903,9 @@ private struct HTMLWriter {
                 reportStrokeAlignment(padding.strokeAlignment)
             }
         case .image(let image):
-            if imageMediaTypeForFidelity(image.data) == "application/octet-stream" {
+            if WebExportImages.mediaType(image.data) == "application/octet-stream" {
                 report("unknownImageFormat",
-                       "The embedded image format was not recognized as PNG, JPEG, GIF, or WebP.")
+                       "The image format was not recognized as PNG, JPEG, GIF, WebP, or AVIF.")
             }
         default:
             break
@@ -846,17 +949,6 @@ private struct HTMLWriter {
         default:
             return false
         }
-    }
-
-    private func imageMediaTypeForFidelity(_ data: Data) -> String {
-        let bytes = [UInt8](data.prefix(12))
-        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
-        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
-        if bytes.starts(with: [0x47, 0x49, 0x46, 0x38]) { return "image/gif" }
-        if bytes.count >= 12,
-           Array(bytes[0..<4]) == [0x52, 0x49, 0x46, 0x46],
-           Array(bytes[8..<12]) == [0x57, 0x45, 0x42, 0x50] { return "image/webp" }
-        return "application/octet-stream"
     }
 
     private func allNodeIDs(_ nodes: [Node]) -> Set<UUID> {
@@ -1069,9 +1161,25 @@ private struct CSSWriter {
     private var artboard: Artboard?
     private let linkedVariables: [UUID: String]
     private var effectiveLinkedPaints: [UUID: Paint] = [:]
+    private let imageOutput: SemanticHTMLImageOutput
+    private let imagePlan: WebExportImages.Plan?
+    private let collectingImages: Bool
+    private var layersByImageID: [String: WebImageLayer] = [:]
+    private(set) var clipIDsByPath: [String: String] = [:]
+    private(set) var imageRequests: [WebExportImages.Request] = []
+    private var inlineImageBytes = 0
+    private(set) var inlineImageBytesOverBudget: Int?
 
-    init(document: Document) {
+    var fileImages: [(id: String, layer: WebImageLayer)] {
+        layersByImageID.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+
+    init(document: Document, imageOutput: SemanticHTMLImageOutput,
+         imagePlan: WebExportImages.Plan? = nil, collectingImages: Bool = false) {
         self.document = document
+        self.imageOutput = imageOutput
+        self.imagePlan = imagePlan
+        self.collectingImages = collectingImages
         let bindings = DesignLanguageIO.cssAssetBindings(document.designLanguage)
         let useCounts = document.tokenUseCounts()
         var used = Set(bindings.map(\.variableName))
@@ -1092,6 +1200,8 @@ private struct CSSWriter {
     mutating func append(artboard: Artboard,
                          topLevelNodes: [(offset: Int, element: Node)]) {
         self.artboard = artboard
+        layersByImageID.removeAll(keepingCapacity: true)
+        clipIDsByPath.removeAll(keepingCapacity: true)
         let rootID = SemanticHTMLIdentity.artboardDOMID(artboard.id)
         let language = document.designLanguage
         let modeID = document.colorMode(for: artboard)?.id
@@ -1217,10 +1327,11 @@ private struct CSSWriter {
     ///   exact collision FEAT-012 chunk I-d exists to remove.
     private mutating func append(node: Node, origin: CGPoint, zIndex: Int,
                                  chain: [UUID], flexItem: Bool = false) {
+        guard inlineImageBytesOverBudget == nil else { return }
         let id = SemanticHTMLIdentity.nodeDOMID(node.id, chain: chain)
         var declarations = geometry(node: node, origin: origin, zIndex: zIndex,
                                     flexItem: flexItem)
-        declarations.append(contentsOf: appearance(node))
+        declarations.append(contentsOf: appearance(node, domID: id))
         rules.append(rule("#\(id)", declarations))
 
         if case .text(let text) = node.content {
@@ -1266,10 +1377,12 @@ private struct CSSWriter {
                                            chain: [UUID],
                                            instance: ComponentInstance,
                                            baseChildren: [Node]) {
-        guard let source = document.source(for: instance.sourceID) else { return }
+        guard inlineImageBytesOverBudget == nil,
+              let source = document.source(for: instance.sourceID) else { return }
         var baseVisibility: [UUID: Bool] = [:]
         collectVisibility(baseChildren, into: &baseVisibility)
         for state in source.states {
+            guard inlineImageBytesOverBudget == nil else { return }
             var stateInstance = instance
             stateInstance.activeStateID = state.id
             let children = document.semanticHTMLResolvedChildren(of: stateInstance, artboard: artboard)
@@ -1287,10 +1400,11 @@ private struct CSSWriter {
                                       chain: [UUID], prefix: String,
                                       baseVisibility: [UUID: Bool],
                                       flexItem: Bool = false) {
+        guard inlineImageBytesOverBudget == nil else { return }
         let id = SemanticHTMLIdentity.nodeDOMID(node.id, chain: chain)
         var declarations = geometry(node: node, origin: origin, zIndex: zIndex,
                                     flexItem: flexItem)
-        declarations.append(contentsOf: appearance(node))
+        declarations.append(contentsOf: appearance(node, domID: id, componentState: true))
         if baseVisibility[node.id] != node.isVisible {
             declarations.append(node.isVisible
                 ? "display: block !important" : "display: none !important")
@@ -1347,8 +1461,8 @@ private struct CSSWriter {
         }
     }
 
-    private func geometry(node: Node, origin: CGPoint, zIndex: Int,
-                          flexItem: Bool) -> [String] {
+    private mutating func geometry(node: Node, origin: CGPoint, zIndex: Int,
+                                   flexItem: Bool) -> [String] {
         var declarations = [
             "width: \(number(node.frame.width))px",
             "height: \(number(node.frame.height))px",
@@ -1368,16 +1482,17 @@ private struct CSSWriter {
         if !transforms.isEmpty { declarations.append("transform: \(transforms.joined(separator: " "))") }
         if node.opacity != 1 { declarations.append("opacity: \(number(node.opacity))") }
         if node.blendMode != .normal { declarations.append("mix-blend-mode: \(node.blendMode.cssName)") }
-        if node.isMask, let data = Self.maskClipData(node) {
-            // BUG-062: the authored silhouette replaces the rectangular
-            // `overflow: hidden` approximation. SVG path data is verbatim the
-            // CSS `path()` grammar, and `path()` measures from the element's
-            // border-box top-left with y down — the same group-local, y-down
-            // space the silhouette builds in, so a zero offset needs no flip.
-            // No `overflow: hidden` beside it: CSS clips the whole element
-            // already, and a silhouette that legitimately runs past the group's
-            // bounds must not be re-clipped to them (SVG and raster do not).
-            declarations.append("clip-path: path(\"\(data)\")")
+        if !collectingImages, node.isMask, let artboard, let data = Self.maskClipData(node) {
+            // Keep the clip on the group so its children retain their own
+            // positioning and transforms within the group-local silhouette.
+            switch imageOutput {
+            case .files:
+                let id = clipIDsByPath[data] ?? "exp-clip-\(artboard.id.uuidString.lowercased())-\(clipIDsByPath.count)"
+                clipIDsByPath[data] = id
+                declarations.append("clip-path: url(#\(id))")
+            case .inline:
+                declarations.append("clip-path: path(\"\(data)\")")
+            }
         }
         return declarations
     }
@@ -1399,7 +1514,7 @@ private struct CSSWriter {
         return clip.isEmpty ? nil : ExportRenderView.exportPathData(clip)
     }
 
-    private func appearance(_ node: Node) -> [String] {
+    private mutating func appearance(_ node: Node, domID: String, componentState: Bool = false) -> [String] {
         switch node.content {
         case .rectangle(let shape):
             var d = ["background: \(paint(shape.fill, size: node.frame.size, linkedID: node.boundTokenID(TokenBindingKey.fill)))"]
@@ -1481,8 +1596,36 @@ private struct CSSWriter {
             }
             return d
         case .image(let image):
-            let mime = imageMediaType(image.data)
-            return ["background-image: url(\"data:\(mime);base64,\(image.data.base64EncodedString())\")",
+            if case .files = imageOutput {
+                if var layer = layersByImageID[domID] {
+                    // CSS changes the frame in component states. Size the one
+                    // linked asset to cover its largest authored dimensions.
+                    layer.size.width = max(layer.size.width, node.frame.width)
+                    layer.size.height = max(layer.size.height, node.frame.height)
+                    layersByImageID[domID] = layer
+                } else if !componentState {
+                    layersByImageID[domID] = WebImageLayer(name: node.name, data: image.data, size: node.frame.size)
+                }
+                return ["object-fit: fill"]
+            }
+            let request = WebExportImages.Request(data: image.data, placedSize: node.frame.size)
+            if collectingImages {
+                imageRequests.append(request)
+                return []
+            }
+            let replacement = imagePlan?.replacement(for: request)
+            let data = replacement?.data ?? image.data
+            if case .inline(let maximumInlineImageBytes) = imageOutput {
+                // Base64 encodes each three source bytes as four ASCII bytes.
+                // JSON and CSS can only add to this lower bound.
+                inlineImageBytes += ((data.count + 2) / 3) * 4
+                if inlineImageBytes > maximumInlineImageBytes {
+                    inlineImageBytesOverBudget = inlineImageBytes
+                    return []
+                }
+            }
+            let mime = replacement?.mediaType ?? WebExportImages.mediaType(data)
+            return ["background-image: url(\"data:\(mime);base64,\(data.base64EncodedString())\")",
                     "background-size: 100% 100%", "background-repeat: no-repeat"]
         case .group:
             var d: [String] = []
@@ -1620,17 +1763,6 @@ private struct CSSWriter {
     private func cssGradientAngle(_ expAngle: Double) -> Double {
         let normalized = (expAngle + 90).truncatingRemainder(dividingBy: 360)
         return normalized < 0 ? normalized + 360 : normalized
-    }
-
-    private func imageMediaType(_ data: Data) -> String {
-        let bytes = [UInt8](data.prefix(12))
-        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
-        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
-        if bytes.starts(with: [0x47, 0x49, 0x46, 0x38]) { return "image/gif" }
-        if bytes.count >= 12,
-           Array(bytes[0..<4]) == [0x52, 0x49, 0x46, 0x46],
-           Array(bytes[8..<12]) == [0x57, 0x45, 0x42, 0x50] { return "image/webp" }
-        return "application/octet-stream"
     }
 
     private func cssString(_ value: String) -> String {

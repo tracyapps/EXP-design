@@ -3711,6 +3711,12 @@ font import → Phase 9, shadows → Phase 10._
 
 ## Progress Log
 
+- **2026-12-07 — prepare EXP [design] v2.9.1/build 21.**
+  The owner verified first-click color controls, duplication, layer stepping,
+  large-document performance, file-backed image export, and SVG clipping.
+  The Xcode export matches the archived app and both helpers on Intel and Apple
+  silicon. The exact Sparkle ZIP and its signature passed verification.
+
 - **2026-11-25 — v2.9 published on GitHub.**
   The owner signed the ZIP, and the signature verified against the public key
   bundled in the app. Tag `v2.9` points to the frozen release source. The public

@@ -17,6 +17,7 @@ xcrun swiftc \
   "$root/EXP [design]/UI/Typography.swift" \
   "$root/EXP [design]/Export/ExportRenderer.swift" \
   "$root/EXP [design]/Export/SemanticHTMLContract.swift" \
+  "$root/EXP [design]/Export/WebExportImages.swift" \
   "$root/EXP [design]/Export/SemanticHTMLExporter.swift" \
   "$root/scripts/AnchoredRelationshipCheck.swift" \
   -o "$scratch/anchored-relationship-check"

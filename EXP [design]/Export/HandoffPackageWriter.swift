@@ -29,7 +29,7 @@ struct HandoffPackageWriter {
         buildVersion = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
     }
 
-    func write(to packageURL: URL) throws {
+    func write(to packageURL: URL, images: WebExportImages.Mode = .optimize) throws {
         let fm = FileManager.default
         if fm.fileExists(atPath: packageURL.path) {
             try fm.removeItem(at: packageURL)
@@ -38,7 +38,7 @@ struct HandoffPackageWriter {
 
         let designData = try encodedDesign()
         let tokensData = try DesignLanguageIO.exportDesignTokensJSON(document.designLanguage)
-        let htmlBundle = SemanticHTMLExporter(document: document).makeBundle()
+        let htmlBundle = SemanticHTMLExporter(document: document).makeBundle(images: images)
         let readmeData = Data(orientationMarkdown(htmlBundle: htmlBundle).utf8)
 
         try designData.write(to: packageURL.appendingPathComponent("design.json"), options: .atomic)
@@ -145,7 +145,7 @@ struct HandoffPackageWriter {
     /// The same orientation shipped as README.llm.md and exposed through MCP.
     /// Keeping one generator prevents the package and live bridge from drifting.
     func orientationMarkdown() -> String {
-        orientationMarkdown(htmlBundle: SemanticHTMLExporter(document: document).makeBundle())
+        orientationMarkdown(htmlBundle: SemanticHTMLExporter(document: document).makeBundle(images: .original))
     }
 
     private func orientationMarkdown(htmlBundle: SemanticHTMLBundle) -> String {
@@ -173,6 +173,9 @@ struct HandoffPackageWriter {
         let htmlPages = htmlBundle.pagePaths
             .map { "- `\($0)`" }
             .joined(separator: "\n")
+        let imageFiles = htmlBundle.artifacts.contains { $0.role == "semantic-image" }
+            ? "\n- `html/assets/` contains the image files referenced by the pages."
+            : ""
         let semanticRequirements = htmlBundle.fidelityIssues.map { issue in
             let role = issue.role.map { " ARIA `\($0.rawValue)`" } ?? ""
             let instance = issue.instanceID.map { ", instance `\($0.uuidString)`" } ?? ""
@@ -201,7 +204,7 @@ struct HandoffPackageWriter {
         - `design.json` is the public EXP document payload. Node, artboard, component, and design-language ids are stable references.
         - `tokens.json` is the document Design Language as W3C Design Tokens JSON.
         - `html/styles.css` is the shared generated stylesheet.
-        - `html/*.html` contains one standalone page per artboard.
+        - `html/*.html` contains one standalone page per artboard.\(imageFiles)
         - `README.llm.md` is this orientation file for people and local agents.
 
         ## How to Read This

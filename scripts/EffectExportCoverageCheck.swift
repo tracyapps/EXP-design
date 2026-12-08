@@ -24,6 +24,8 @@ private let nodeFill = RGBAColor(r: 51.0 / 255, g: 85.0 / 255, b: 170.0 / 255, a
 @main
 private enum EffectExportCoverageCheck {
     static func main() {
+        transparentImageAlpha()
+        if CommandLine.arguments.dropFirst().contains("--image-alpha-only") { return }
         fixtureA()
         allKindsSweep()
         preserveTransparencyKnockout()
@@ -39,6 +41,76 @@ private enum EffectExportCoverageCheck {
         print("ok: a layer too large for a full-resolution bitmap keeps its blur (degraded, not dropped)")
         print("ok: gradient-to-transparent keeps its alpha falloff through the PDF path")
         print("ok: Color-Dodge noise on a blended layer keeps its grain and blend math")
+    }
+
+    private static func transparentImageAlpha() {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        func bitmap(width: Int, height: Int) -> CGContext {
+            CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                      bytesPerRow: 0, space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        }
+        let source = bitmap(width: 60, height: 48)
+        source.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
+        // Asymmetric cutout in the top left, with a clear hole inside it.
+        source.fill(CGRect(x: 8, y: 23, width: 20, height: 20))
+        source.clear(CGRect(x: 13, y: 29, width: 9, height: 8))
+        let image = source.makeImage()!
+        let mask = CanvasImageAlpha(image: image)!
+        let frame = CGRect(x: 30, y: 32, width: 60, height: 48)
+        func hit(_ x: CGFloat, _ y: CGFloat, flipH: Bool = false, flipV: Bool = false) -> Bool {
+            mask.contains(CGPoint(x: frame.minX + x, y: frame.minY + y),
+                          in: frame, flipH: flipH, flipV: flipV)
+        }
+        require(hit(10, 8) && !hit(10, 40), "hit mask keeps the image's top-row orientation")
+        require(!hit(17, 15) && !hit(53, 8), "transparent holes and margins pass hits through")
+        require(hit(50, 8, flipH: true) && hit(10, 40, flipV: true), "hit mask maps image flips")
+
+        let shadow = Effect(kind: .dropShadow, color: .black, dx: 30, dy: 0, blur: 1)
+        let shadowPoint = (x: 70, y: 40)
+        let holePoint = (x: 77, y: 47)
+        let marginPoint = (x: 112, y: 40)
+        let imagePoint = (x: 40, y: 40)
+        let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+        let board = Artboard(name: "Alpha", frame: CGRect(x: 0, y: 0, width: 150, height: 110))
+        func assertAlpha(_ result: NSBitmapImageRep, label: String) {
+            func alpha(_ point: (x: Int, y: Int)) -> CGFloat {
+                result.colorAt(x: point.x, y: point.y)?.alphaComponent ?? -1
+            }
+            require(alpha(shadowPoint) > 0.30, "\(label) casts a shadow from visible pixels [\(alpha(shadowPoint))]")
+            require(alpha(holePoint) < 0.04 && alpha(marginPoint) < 0.04,
+                    "\(label) keeps holes and transparent margins clear [\(alpha(holePoint)), \(alpha(marginPoint))]")
+            require(abs(alpha(imagePoint) - 0.5) < 0.03,
+                    "\(label) paints the source only once [\(alpha(imagePoint))]")
+        }
+        let preview = bitmap(width: 150, height: 110)
+        preview.translateBy(x: 0, y: 110); preview.scaleBy(x: 1, y: -1)
+        func paint() {
+            preview.saveGState()
+            preview.translateBy(x: frame.minX, y: frame.maxY); preview.scaleBy(x: 1, y: -1)
+            preview.draw(image, in: CGRect(origin: .zero, size: frame.size))
+            preview.restoreGState()
+        }
+        EffectsRender.drawDropShadow(shadow, scale: 1, in: preview,
+                                     castBounds: frame, hideCaster: true, caster: paint)
+        paint()
+        assertAlpha(NSBitmapImageRep(cgImage: preview.makeImage()!), label: "Canvas renderer")
+
+        for preserveTransparency in [false, true] {
+            var effect = shadow
+            effect.preserveTransparency = preserveTransparency
+            let node = Node(name: "Cutout", frame: frame, effects: [effect],
+                            content: .image(ImageContent(data: png, naturalSize: frame.size)))
+            let renderer = ExportRenderer(document: Document(artboards: [board], nodes: [node]))
+            guard let output = renderer.pngData(for: board, scale: 1, transparentBackground: true),
+                  let result = NSBitmapImageRep(data: output) else {
+                require(false, "PNG alpha fixture failed to export"); return
+            }
+            assertAlpha(result, label: "PNG through PDF (preserve \(preserveTransparency))")
+            require(renderer.svgString(for: board).contains("in=\"SourceAlpha\""),
+                    "SVG casts the cutout shadow from SourceAlpha")
+        }
+        print("ok: cutout hit tests, flips, and alpha-correct shadows in canvas, PNG/PDF and SVG")
     }
 
     // MARK: Effect-blend noise on blended layers (BUG-057)

@@ -2183,6 +2183,67 @@ struct Node: Identifiable, Codable, Sendable {
     }
 }
 
+/// Layer order follows the visible stack. On a page, root layers occupy slots
+/// in their artboard or Wall section. A group's children share one local stack.
+enum LayerStackOrder: String, CaseIterable, Sendable {
+    case forward = "Bring Forward"
+    case backward = "Send Backward"
+    case front = "Bring to Front"
+    case back = "Send to Back"
+
+    @discardableResult
+    func apply(to nodes: inout [Node], selection: Set<UUID>,
+               rootSection: ((Node) -> UUID?)? = nil) -> Bool {
+        guard !selection.isEmpty else { return false }
+        var changed = false
+        if nodes.contains(where: { selection.contains($0.id) }) {
+            if let rootSection {
+                let sections = Dictionary(grouping: nodes.indices) { rootSection(nodes[$0]) }
+                for slots in sections.values {
+                    if reorder(&nodes, slots: slots, selection: selection) { changed = true }
+                }
+            } else {
+                changed = reorder(&nodes, slots: Array(nodes.indices), selection: selection)
+            }
+        }
+        for i in nodes.indices {
+            if case .group(var children) = nodes[i].content,
+               apply(to: &children, selection: selection) {
+                nodes[i].content = .group(children: children)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private func reorder(_ nodes: inout [Node], slots: [Int], selection: Set<UUID>) -> Bool {
+        guard slots.count > 1 else { return false }
+        switch self {
+        case .forward, .backward:
+            let towardFront = self == .forward
+            var changed = false
+            for step in 0..<(slots.count - 1) {
+                let from = towardFront ? slots.count - 2 - step : step + 1
+                let to = towardFront ? from + 1 : from - 1
+                if selection.contains(nodes[slots[from]].id), !selection.contains(nodes[slots[to]].id) {
+                    nodes.swapAt(slots[from], slots[to])
+                    changed = true
+                }
+            }
+            return changed
+        case .front, .back:
+            let siblings = slots.map { nodes[$0] }
+            let moved = siblings.filter { selection.contains($0.id) }
+            guard !moved.isEmpty, moved.count < siblings.count else { return false }
+            let other = siblings.filter { !selection.contains($0.id) }
+            let order = self == .front ? other + moved : moved + other
+            guard !order.elementsEqual(siblings, by: { $0.id == $1.id }) else { return false }
+            for (slot, node) in zip(slots, order) { nodes[slot] = node }
+            return true
+        }
+    }
+}
+
 /// A relationship stored at its ANCHOR — the nearest node containing BOTH ends —
 /// rather than on the subject.
 ///

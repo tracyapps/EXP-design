@@ -96,18 +96,22 @@ struct EXP__design_App: App {
                 ArrangeCommandItems()
             }
 
+            CommandMenu("Design Language") {
+                DesignLanguageCommandItems()
+            }
+
             // TOOLS ▸ every tool, reachable from the menu bar (BUG-028).
             CommandMenu("Tools") {
                 ToolsCommandItems()
             }
-
+        }
+        .commands {
+            // Keep each CommandsBuilder block within its ten-declaration limit.
             // VIEW ▸ zoom + overlays (added to the system View menu via .toolbar slot).
             CommandGroup(after: .toolbar) {
                 ViewCommandItems()
             }
 
-        }
-        .commands {
             CommandGroup(replacing: .appSettings) {
                 EXPSettingsCommand()
             }
@@ -206,47 +210,37 @@ private struct FileCommandItems: View {
         Button("Place Image…") { sendEditorAction("placeImageAction:") }
             .keyboardShortcut("p", modifiers: [.command, .shift])
             .disabled(menu == nil)
-        Button("Import PDF…") { sendEditorAction("importPDFAction:") }
-            .disabled(menu == nil)
-        Button("Import Adobe XD…") { sendEditorAction("importXDAction:") }
-            .disabled(menu == nil)
-        Button("Import HTML/CSS…") { sendEditorAction("importRenderedHTMLAction:") }
-            .disabled(menu == nil)
-        Button("Import CodePen Export…") { sendEditorAction("importCodePenPackageAction:") }
-            .disabled(menu == nil)
-        Button("Import Storybook Build…") { sendEditorAction("importStorybookPackageAction:") }
-            .disabled(menu == nil)
-        Button("Import Library Tokens…") { sendEditorAction("importLibraryTokensAction:") }
-            .disabled(menu == nil)
-        Button("Import Figma File…") { sendEditorAction("importFigmaAction:") }
-            .disabled(menu == nil)
-        Button("Show Last Import Report…") { sendEditorAction("showLastImportReportAction:") }
-            .disabled(menu == nil)
-        Divider()
-        Button("Save a Package Copy…") { sendEditorAction("savePackageCopyAction:") }
-            .disabled(menu == nil)
-        Button("Save a Legacy JSON Copy…") { sendEditorAction("saveLegacyCopyAction:") }
-            .disabled(menu == nil)
-        Divider()
         Button("Export Selected Artboard(s)…") { sendEditorAction("exportSelectedArtboard:") }
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(menu?.canExportSelectedArtboards != true)
-        Button("Export All Artboards…") { sendEditorAction("exportAllArtboards:") }
-            .disabled(menu?.canExportAllArtboards != true)
         Button("Export Handoff Package…") { sendEditorAction("exportHandoffPackage:") }
             .disabled(menu == nil)
-        Button("Export Semantic HTML…") { sendEditorAction("exportSemanticHTMLAction:") }
-            .disabled(menu == nil)
-        Button("Send Current Artboard to CodePen…") {
-            sendEditorAction("exportCurrentArtboardToCodePen:")
+        Divider()
+        Menu("Import") {
+            Button("Adobe XD…") { sendEditorAction("importXDAction:") }
+            Button("Figma File…") { sendEditorAction("importFigmaAction:") }
+            Button("PDF…") { sendEditorAction("importPDFAction:") }
+            Divider()
+            Button("HTML/CSS…") { sendEditorAction("importRenderedHTMLAction:") }
+            Button("CodePen Export…") { sendEditorAction("importCodePenPackageAction:") }
+            Button("Storybook Build…") { sendEditorAction("importStorybookPackageAction:") }
+            Divider()
+            Button("Show Last Import Report…") { sendEditorAction("showLastImportReportAction:") }
         }
-        .disabled(menu?.canExportSelectedArtboards != true)
-        Button("Export Design Language Guide…") { sendEditorAction("exportDesignLanguageGuideAction:") }
-            .disabled(menu == nil)
-        Button("Export Guide and Token Files…") { sendEditorAction("exportDesignLanguageFolderAction:") }
-            .disabled(menu == nil)
-        Button("Export Design Tokens…") { sendEditorAction("exportDesignTokensAction:") }
-            .disabled(menu == nil)
+        .disabled(menu == nil)
+        Menu("Export") {
+            Button("All Artboards…") { sendEditorAction("exportAllArtboards:") }
+                .disabled(menu?.canExportAllArtboards != true)
+            Button("Semantic HTML…") { sendEditorAction("exportSemanticHTMLAction:") }
+            Button("Send Current Artboard to CodePen…") { sendEditorAction("exportCurrentArtboardToCodePen:") }
+                .disabled(menu?.canExportSelectedArtboards != true)
+        }
+        .disabled(menu == nil)
+        Menu("Save a Copy") {
+            Button("Package…") { sendEditorAction("savePackageCopyAction:") }
+            Button("Legacy JSON…") { sendEditorAction("saveLegacyCopyAction:") }
+        }
+        .disabled(menu == nil)
     }
 }
 
@@ -260,19 +254,10 @@ private struct EditCommandItems: View {
         Button("Duplicate") { sendEditorAction("duplicateSelection:") }
             .keyboardShortcut("d", modifiers: .command)
             .disabled(menu?.canDuplicate != true)
-        Button("Duplicate Effect") { sendEditorAction("duplicateSelectedEffectAction:") }
-            .disabled(menu?.canDuplicateEffect != true)
-        Menu("Mesh Fill") {
-            Button("Use Mesh Fill") { sendEditorAction("applyMeshFillAction:") }.disabled(menu?.canUseMesh != true)
-            Button("Add Color Point") { sendEditorAction("addMeshPointAction:") }.disabled(menu?.canAddMeshPoint != true)
-            Button("Remove Color Point") { sendEditorAction("removeMeshPointAction:") }.disabled(menu?.canRemoveMeshPoint != true)
-            Button("Move Point Back") { sendEditorAction("meshPointBackAction:") }.disabled(menu?.canMeshBack != true)
-            Button("Move Point Front") { sendEditorAction("meshPointFrontAction:") }.disabled(menu?.canMeshFront != true)
-        }
-        Button("Add Duotone / Color Matrix") { sendEditorAction("addColorMatrixAction:") }
-            .disabled(menu?.canAddColorMatrix != true)
-        Button("Reset Color Matrix") { sendEditorAction("resetColorMatrixAction:") }
-            .disabled(menu?.canResetColorMatrix != true)
+        Button("Deselect All") { sendEditorAction("deselectAllAction:") }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+            .disabled(menu?.hasAnySelection != true)
+        Divider()
         Menu("Move to Page") {
             ForEach(menu?.pageTransferChoices ?? []) { page in
                 Button(page.name) {
@@ -293,9 +278,6 @@ private struct EditCommandItems: View {
             }
         }
         .disabled(menu?.hasAnySelection != true || menu?.pageTransferChoices.isEmpty != false)
-        Button("Deselect All") { sendEditorAction("deselectAllAction:") }
-            .keyboardShortcut("a", modifiers: [.command, .shift])
-            .disabled(menu?.hasAnySelection != true)
         Divider()
         Button("Copy Effects") { sendEditorAction("copyLayerStyle:") }
             .keyboardShortcut("c", modifiers: [.command, .shift])
@@ -320,7 +302,6 @@ private struct EditCommandItems: View {
 
 private struct ObjectCommandItems: View {
     @FocusedValue(\.editorMenu) private var menu
-    @Environment(\.openWindow) private var openWindow
     @AppStorage(SanaaPreferences.enabled) private var sanaaEnabled = false
 
     var body: some View {
@@ -345,17 +326,13 @@ private struct ObjectCommandItems: View {
             Button("Release Mask") { sendEditorAction("releaseMaskAction:") }
                 .disabled(menu?.canReleaseMask != true)
         }
-        Menu("Frame") {
+        Menu("Layout") {
             Button(menu?.autoLayoutTitle ?? "Add Auto Layout") { sendEditorAction("toggleAutoLayoutAction:") }
                 .keyboardShortcut("a", modifiers: [.command, .option])
                 .disabled(menu?.canAutoLayout != true)
             Button(menu?.autoPaddingTitle ?? "Add Auto Padding") { sendEditorAction("toggleAutoPaddingAction:") }
                 .keyboardShortcut("p", modifiers: [.command, .option])
                 .disabled(menu?.canAutoPadding != true)
-            ForEach(DLDimensionKind.allCases) { kind in
-                Button("New \(kind.rawValue) Token…") { kind.newTokenAction() }
-            }
-                .disabled(menu == nil)
             Divider()
             Button("Move Item Forward") { sendEditorAction("nudgeItemForwardAction:") }
                 .keyboardShortcut("]", modifiers: [.command, .option])
@@ -365,54 +342,6 @@ private struct ObjectCommandItems: View {
                 .disabled(menu?.canMoveAutoLayoutItem != true)
         }
         Divider()
-        Menu("Color Modes") {
-            if let menu {
-                if menu.canEnableColorModes {
-                    Button("Enable Color Modes") { DLColorModeEdit.enable.sendToCanvas() }
-                }
-                if menu.canAdoptLibraryColorModes {
-                    Button("Adopt Library Modes") { DLColorModeEdit.adoptLibrary.sendToCanvas() }
-                }
-                if let current = menu.documentColorMode {
-                    Menu("Document Mode") {
-                        ForEach(menu.colorModes) { mode in
-                            Button { DLColorModeEdit.document(mode.id).sendToCanvas() } label: {
-                                if mode.id == current.id { Label(mode.name, systemImage: "checkmark") }
-                                else { Text(mode.name) }
-                            }
-                        }
-                    }
-                    if !menu.selectedArtboardIDs.isEmpty {
-                        Menu("Selected Artboards") {
-                            Button("Use Mode Background") {
-                                DLColorModeEdit.artboardBackground(menu.selectedArtboardIDs).sendToCanvas()
-                            }
-                            Divider()
-                            Button("Use Page Mode (\(menu.pageColorMode?.name ?? current.name))") {
-                                DLColorModeEdit.artboards(nil, menu.selectedArtboardIDs).sendToCanvas()
-                            }
-                            ForEach(menu.colorModes) { mode in
-                                Button(mode.name) {
-                                    DLColorModeEdit.artboards(mode.id, menu.selectedArtboardIDs).sendToCanvas()
-                                }
-                            }
-                        }
-                    }
-                }
-                Button("Manage Color Modes…") {
-                    UserDefaults.standard.set(false, forKey: AppPreferences.showDesignLanguageCode)
-                    UserDefaults.standard.set("designLanguage", forKey: AppPreferences.requestedSettingsPane)
-                    openWindow(id: SettingsWindow.sceneID)
-                }
-            }
-        }
-        .disabled(menu == nil)
-        Button("Edit Design Language Code…") {
-            UserDefaults.standard.set(true, forKey: AppPreferences.showDesignLanguageCode)
-            UserDefaults.standard.set("designLanguage", forKey: AppPreferences.requestedSettingsPane)
-            openWindow(id: SettingsWindow.sceneID)
-        }
-        .disabled(menu == nil)
         Menu("Component") {
             Button("Create Component") { sendEditorAction("createComponentAction:") }
                 .keyboardShortcut("k", modifiers: .command)
@@ -432,29 +361,6 @@ private struct ObjectCommandItems: View {
             .disabled(menu?.componentPlacementChoices.isEmpty != false)
             Button("Edit Component") { sendEditorAction("editComponentAction:") }
                 .disabled(menu?.canEditComponent != true)
-            // FEAT-062 Stage E. No keyboard shortcut: like Edit Component it is an
-            // inherently contextual, low-frequency action, and the Object menu's
-            // conventional shortcuts are already spoken for.
-            Button("New Empty Pattern…") { sendEditorAction("newEmptyPatternAction:") }
-                .disabled(menu == nil)
-            Button("Fit Source to Artwork") { sendEditorAction("fitSourceToArtworkAction:") }
-                .disabled(menu?.canFitSourceBounds != true)
-            Button("Create Pattern") { sendEditorAction("createPatternAction:") }
-                .disabled(menu?.canCreateComponent != true)
-            Button("Pattern Scale…") { sendEditorAction("setPatternScaleAction:") }
-                .disabled(menu?.canSetPatternScale != true)
-            Menu("Pattern Anchoring") {
-                Button("Document") { sendEditorAction("setPatternUnitsDocumentAction:") }
-                Button("Shape — Fixed Tile Size") { sendEditorAction("setPatternUnitsShapeAction:") }
-            }.disabled(menu?.canSetPatternScale != true)
-            Button("Edit Pattern…") { sendEditorAction("editPatternAction:") }
-                .disabled(menu?.canEditPattern != true)
-            Button("Duplicate Pattern") { sendEditorAction("duplicatePatternAction:") }
-                .disabled(menu?.canActOnPattern != true)
-            Button(menu?.deletePatternTitle ?? "Delete Pattern", role: .destructive) {
-                sendEditorAction("deletePatternAction:")
-            }
-            .disabled(menu?.canActOnPattern != true)
             Button("Duplicate Component") { sendEditorAction("duplicateComponentSourceAction:") }
                 .disabled(menu?.canDuplicateComponent != true)
             Button("Detach Component") { sendEditorAction("detachComponentAction:") }
@@ -492,6 +398,44 @@ private struct ObjectCommandItems: View {
                 .disabled(menu?.canEditRelationships != true)
         }
         Divider()
+        Menu("Pattern") {
+            Button("New Empty Pattern…") { sendEditorAction("newEmptyPatternAction:") }
+                .disabled(menu == nil)
+            Button("Create Pattern") { sendEditorAction("createPatternAction:") }
+                .disabled(menu?.canCreateComponent != true)
+            Button("Pattern Scale…") { sendEditorAction("setPatternScaleAction:") }
+                .disabled(menu?.canSetPatternScale != true)
+            Menu("Pattern Anchoring") {
+                Button("Document") { sendEditorAction("setPatternUnitsDocumentAction:") }
+                Button("Shape — Fixed Tile Size") { sendEditorAction("setPatternUnitsShapeAction:") }
+            }.disabled(menu?.canSetPatternScale != true)
+            Button("Edit Pattern…") { sendEditorAction("editPatternAction:") }
+                .disabled(menu?.canEditPattern != true)
+            Button("Duplicate Pattern") { sendEditorAction("duplicatePatternAction:") }
+                .disabled(menu?.canActOnPattern != true)
+            Button(menu?.deletePatternTitle ?? "Delete Pattern", role: .destructive) {
+                sendEditorAction("deletePatternAction:")
+            }
+            .disabled(menu?.canActOnPattern != true)
+        }
+        Button("Fit Source to Artwork") { sendEditorAction("fitSourceToArtworkAction:") }
+            .disabled(menu?.canFitSourceBounds != true)
+        Menu("Fill and Effects") {
+            Button("Duplicate Effect") { sendEditorAction("duplicateSelectedEffectAction:") }
+                .disabled(menu?.canDuplicateEffect != true)
+            Menu("Mesh Fill") {
+                Button("Use Mesh Fill") { sendEditorAction("applyMeshFillAction:") }.disabled(menu?.canUseMesh != true)
+                Button("Add Color Point") { sendEditorAction("addMeshPointAction:") }.disabled(menu?.canAddMeshPoint != true)
+                Button("Remove Color Point") { sendEditorAction("removeMeshPointAction:") }.disabled(menu?.canRemoveMeshPoint != true)
+                Button("Move Point Back") { sendEditorAction("meshPointBackAction:") }.disabled(menu?.canMeshBack != true)
+                Button("Move Point Front") { sendEditorAction("meshPointFrontAction:") }.disabled(menu?.canMeshFront != true)
+            }
+            Button("Add Duotone / Color Matrix") { sendEditorAction("addColorMatrixAction:") }
+                .disabled(menu?.canAddColorMatrix != true)
+            Button("Reset Color Matrix") { sendEditorAction("resetColorMatrixAction:") }
+                .disabled(menu?.canResetColorMatrix != true)
+        }
+        Divider()
         Button("Polygon Corner Radius…") { sendEditorAction("setPolygonCornerRadiusAction:") }
             .disabled(menu?.canSetPolygonCornerRadius != true)
         Menu("Path") {
@@ -514,8 +458,6 @@ private struct ObjectCommandItems: View {
                 .disabled(menu?.canPathfinder != true)
         }
         .disabled(menu?.canPathfinder != true && menu?.canUnite != true)
-        Button("Round to Pixel") { sendEditorAction("roundToPixelAction:") }
-            .disabled(menu?.canRoundToPixel != true)
         if sanaaEnabled {
             Divider()
             Menu("Ask Sanaa") {
@@ -527,9 +469,78 @@ private struct ObjectCommandItems: View {
             }
             .disabled(menu?.canAskSanaa != true)
         }
+    }
+}
+
+private struct DesignLanguageCommandItems: View {
+    @FocusedValue(\.editorMenu) private var menu
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Open Design Language Guide") { sendEditorAction("openDesignLanguageGuideAction:") }
+            .disabled(menu == nil)
+        Button("Import Library Tokens…") { sendEditorAction("importLibraryTokensAction:") }
+            .disabled(menu == nil)
+        Menu("New Token") {
+            ForEach(DLDimensionKind.allCases) { kind in
+                Button("New \(kind.rawValue) Token…") { kind.newTokenAction() }
+            }
+        }
+        .disabled(menu == nil)
         Divider()
-        Button("Eyedropper (Pick Fill) — i") { sendEditorAction("eyedropperAction:") }
-            .disabled(menu?.canEyedropper != true)
+        if let menu {
+            if menu.canEnableColorModes {
+                Button("Enable Color Modes") { DLColorModeEdit.enable.sendToCanvas() }
+            }
+            if menu.canAdoptLibraryColorModes {
+                Button("Adopt Library Modes") { DLColorModeEdit.adoptLibrary.sendToCanvas() }
+            }
+            if let current = menu.documentColorMode {
+                Menu("Document Color Mode") {
+                    ForEach(menu.colorModes) { mode in
+                        Button { DLColorModeEdit.document(mode.id).sendToCanvas() } label: {
+                            if mode.id == current.id { Label(mode.name, systemImage: "checkmark") }
+                            else { Text(mode.name) }
+                        }
+                    }
+                }
+                if !menu.selectedArtboardIDs.isEmpty {
+                    Menu("Selected Artboard Color Mode") {
+                        Button("Use Mode Background") {
+                            DLColorModeEdit.artboardBackground(menu.selectedArtboardIDs).sendToCanvas()
+                        }
+                        Divider()
+                        Button("Use Page Mode (\(menu.pageColorMode?.name ?? current.name))") {
+                            DLColorModeEdit.artboards(nil, menu.selectedArtboardIDs).sendToCanvas()
+                        }
+                        ForEach(menu.colorModes) { mode in
+                            Button(mode.name) {
+                                DLColorModeEdit.artboards(mode.id, menu.selectedArtboardIDs).sendToCanvas()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Button("Manage Color Modes…") {
+            UserDefaults.standard.set(false, forKey: AppPreferences.showDesignLanguageCode)
+            UserDefaults.standard.set("designLanguage", forKey: AppPreferences.requestedSettingsPane)
+            openWindow(id: SettingsWindow.sceneID)
+        }
+        .disabled(menu == nil)
+        Button("Edit Design Language Code…") {
+            UserDefaults.standard.set(true, forKey: AppPreferences.showDesignLanguageCode)
+            UserDefaults.standard.set("designLanguage", forKey: AppPreferences.requestedSettingsPane)
+            openWindow(id: SettingsWindow.sceneID)
+        }
+        .disabled(menu == nil)
+        Divider()
+        Button("Export Design Language Guide…") { sendEditorAction("exportDesignLanguageGuideAction:") }
+            .disabled(menu == nil)
+        Button("Export Guide and Token Files…") { sendEditorAction("exportDesignLanguageFolderAction:") }
+            .disabled(menu == nil)
+        Button("Export Design Tokens…") { sendEditorAction("exportDesignTokensAction:") }
+            .disabled(menu == nil)
     }
 }
 
@@ -537,13 +548,6 @@ private struct TypeCommandItems: View {
     @FocusedValue(\.editorMenu) private var menu
 
     var body: some View {
-        Menu("Content Role") {
-            ForEach(TextContentRole.allCases, id: \.self) { role in
-                Button(role.friendlyLabel) { sendEditorTextContentRole(role) }
-            }
-        }
-        .disabled(menu?.canTypeActions != true)
-        Divider()
         Button("Bold") { sendEditorAction("toggleBoldText:") }
             .keyboardShortcut("b", modifiers: .command)
             .disabled(menu?.canTypeActions != true)
@@ -554,14 +558,20 @@ private struct TypeCommandItems: View {
             .keyboardShortcut("u", modifiers: .command)
             .disabled(menu?.canTypeActions != true)
         Divider()
-        Button("Convert to Outlines") { sendEditorAction("convertTextToShapesAction:") }
-            .disabled(menu?.canConvertTextToOutlines != true)
-        Divider()
+        Menu("Content Role") {
+            ForEach(TextContentRole.allCases, id: \.self) { role in
+                Button(role.friendlyLabel) { sendEditorTextContentRole(role) }
+            }
+        }
+        .disabled(menu?.canTypeActions != true)
         Button("Save as Type Style…") { sendEditorAction("saveTypeStyleAction:") }
             .keyboardShortcut("o", modifiers: [.command, .shift])
             .disabled(menu?.canTypeActions != true)
         Button("Use Mode Text Color") { sendEditorAction("useModeTextColorAction:") }
             .disabled(menu?.canUseModeTextColor != true)
+        Divider()
+        Button("Convert to Outlines") { sendEditorAction("convertTextToShapesAction:") }
+            .disabled(menu?.canConvertTextToOutlines != true)
     }
 }
 
@@ -569,26 +579,18 @@ private struct ArrangeCommandItems: View {
     @FocusedValue(\.editorMenu) private var menu
 
     var body: some View {
-        Menu("Order") {
-            Button("Bring to Front") { sendEditorAction("bringToFront:") }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
-                .disabled(menu?.hasNodes != true)
-            Button("Bring Forward") { sendEditorAction("bringForward:") }
-                .keyboardShortcut("]", modifiers: .command)
-                .disabled(menu?.hasNodes != true)
-            Button("Send Backward") { sendEditorAction("sendBackward:") }
-                .keyboardShortcut("[", modifiers: .command)
-                .disabled(menu?.hasNodes != true)
-            Button("Send to Back") { sendEditorAction("sendToBack:") }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
-                .disabled(menu?.hasNodes != true)
-        }
-        Menu("Flip") {
-            Button("Flip Horizontal") { sendEditorAction("flipHorizontalAction:") }
-                .disabled(menu?.hasNodes != true)
-            Button("Flip Vertical") { sendEditorAction("flipVerticalAction:") }
-                .disabled(menu?.hasNodes != true)
-        }
+        Button(LayerStackOrder.forward.rawValue) { sendEditorAction("bringForward:") }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(menu?.hasNodes != true)
+        Button(LayerStackOrder.backward.rawValue) { sendEditorAction("sendBackward:") }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(menu?.hasNodes != true)
+        Button(LayerStackOrder.front.rawValue) { sendEditorAction("bringToFront:") }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled(menu?.hasNodes != true)
+        Button(LayerStackOrder.back.rawValue) { sendEditorAction("sendToBack:") }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled(menu?.hasNodes != true)
         Divider()
         Menu("Align") {
             Button("Left") { sendEditorAction("alignLeftAction:") }
@@ -604,11 +606,19 @@ private struct ArrangeCommandItems: View {
             Button("Vertically") { sendEditorAction("distributeVerticallyAction:") }
         }
         .disabled(menu?.canDistribute != true)
+        Menu("Flip") {
+            Button("Flip Horizontal") { sendEditorAction("flipHorizontalAction:") }
+                .disabled(menu?.hasNodes != true)
+            Button("Flip Vertical") { sendEditorAction("flipVerticalAction:") }
+                .disabled(menu?.hasNodes != true)
+        }
+        Button("Round to Pixel") { sendEditorAction("roundToPixelAction:") }
+            .disabled(menu?.canRoundToPixel != true)
         Divider()
         // Align and Distribute above already cover artboards — same command, routed
         // by what's selected. Clean Up is the one genuinely different idea (tidy
         // PLACEMENT, the way Finder's Clean Up does), so it keeps its own item.
-        Button("Clean Up") { sendEditorAction("cleanUpArtboardsAction:") }
+        Button("Clean Up Artboards") { sendEditorAction("cleanUpArtboardsAction:") }
             .disabled(menu?.canCleanUpArtboards != true)
     }
 }
@@ -631,22 +641,25 @@ private struct ArrangeCommandItems: View {
 /// can decline while the user is typing — the thing a menu key equivalent cannot do,
 /// and the exact failure BUG-038 demonstrated in shipped code.
 private struct ToolsCommandItems: View {
+    @FocusedValue(\.editorMenu) private var menu
+
     var body: some View {
         Button("Select") { sendEditorAction("selectToolAction:") }
         Button("Edit Points") { sendEditorAction("nodeToolAction:") }
-        Button("Knife") { sendEditorAction("knifeToolAction:") }
         Divider()
         Button("Pen") { sendEditorAction("penToolAction:") }
         Button("Pencil") { sendEditorAction("pencilToolAction:") }
-        Button("Text") { sendEditorAction("textToolAction:") }
+        Button("Knife") { sendEditorAction("knifeToolAction:") }
         Divider()
         Button("Rectangle") { sendEditorAction("rectangleToolAction:") }
         Button("Ellipse") { sendEditorAction("ellipseToolAction:") }
         Button("Polygon") { sendEditorAction("polygonToolAction:") }
         Button("Line") { sendEditorAction("lineToolAction:") }
-        Divider()
+        Button("Text") { sendEditorAction("textToolAction:") }
         Button("Frame") { sendEditorAction("artboardToolAction:") }
         Divider()
+        Button("Eyedropper (Pick Fill) — i") { sendEditorAction("eyedropperAction:") }
+            .disabled(menu?.canEyedropper != true)
         Button("Hand") { sendEditorAction("panToolAction:") }
     }
 }
@@ -705,12 +718,9 @@ private struct ViewCommandItems: View {
             .disabled(menu?.canRevealSelectionInLayers != true)
         if sanaaEnabled {
             Divider()
-            Button("Select Sanaa's Last Changes") {
-                sendEditorAction("selectLatestSanaaChangesAction:")
-            }
-            .disabled(menu == nil || !sanaaActivity.canActOnLatestReceipt)
-            Button("Go to Sanaa's Last Changes") {
-                sendEditorAction("goToLatestSanaaChangesAction:")
+            Menu("Sanaa Changes") {
+                Button("Select Last Changes") { sendEditorAction("selectLatestSanaaChangesAction:") }
+                Button("Go to Last Changes") { sendEditorAction("goToLatestSanaaChangesAction:") }
             }
             .disabled(menu == nil || !sanaaActivity.canActOnLatestReceipt)
         }
@@ -738,5 +748,10 @@ private struct ViewCommandItems: View {
                                                      set: { _ in sendEditorAction("togglePixelSnapAction:") }))
             .keyboardShortcut("'", modifiers: [.command, .option])
             .disabled(menu == nil)
+        #if DEBUG
+        Divider()
+        Button("Toggle Input and Performance Logging") { sendEditorAction("toggleTestingModeAction:") }
+            .disabled(menu == nil)
+        #endif
     }
 }

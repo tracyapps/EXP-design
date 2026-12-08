@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import ImageIO
 
 private func require(_ condition: @autoclosure () -> Bool, _ message: String) {
     guard condition() else {
@@ -324,10 +325,8 @@ private enum SemanticHTMLPackageCheck {
         require(occurrences("<header", in: nestedHTML) == 2,
                 "nested-landmark fixture should export two <header> hosts")
 
-        // BUG-062 — mask groups clip through their authored silhouette
-        // (clip-path: path(...) from the SAME shared silhouette the SVG and
-        // raster exporters clip with), and mask-shape layers stop being DOM
-        // elements instead of rendering as real shapes over the content.
+        // BUG-062 — the mask group references an SVG clip path built from the
+        // same silhouette as the raster and SVG exports.
         let maskDocument = Fixture.maskGroupDocument()
         let maskBundle = SemanticHTMLExporter(document: maskDocument).makeBundle()
         guard let maskHTMLArtifact = maskBundle.artifacts.first(where: { $0.mediaType == "text/html" }),
@@ -344,6 +343,15 @@ private enum SemanticHTMLPackageCheck {
             }
             return maskCSS[start.lowerBound..<end.upperBound]
         }
+        func maskPath(for rule: Substring?) -> Substring? {
+            guard let rule, let reference = rule.range(of: "clip-path: url(#"),
+                  let endID = rule[reference.upperBound...].firstIndex(of: ")") else { return nil }
+            let id = rule[reference.upperBound..<endID]
+            let opening = "<clipPath id=\"\(id)\" clipPathUnits=\"userSpaceOnUse\"><path d=\""
+            guard let definition = maskHTML.range(of: opening),
+                  let endPath = maskHTML[definition.upperBound...].firstIndex(of: "\"") else { return nil }
+            return maskHTML[definition.upperBound..<endPath]
+        }
 
         // The diamond's four vertices, in the GROUP's local space — the exact
         // string proves the clip is the authored silhouette (not the bounds
@@ -352,20 +360,20 @@ private enum SemanticHTMLPackageCheck {
         // the close — the same bytes the SVG half emits, kept identical by
         // design (one serializer, no drift).
         let diamond = maskRule("00000000-0000-0000-0000-000000000111")
-        require(diamond?.contains("clip-path: path(\"M 60 0 L 120 60 L 60 120 L 0 60 Z M 60 0\")") == true,
-                "diamond mask group does not carry its exact silhouette as clip-path")
+        require(maskPath(for: diamond) == "M 60 0 L 120 60 L 60 120 L 0 60 Z M 60 0",
+                "diamond mask group does not reference its exact SVG silhouette")
         require(diamond?.contains("overflow") == false,
                 "mask group still falls back to rectangular overflow clipping")
         // The text mask cannot contribute an outline, so the shared helper's
         // bounds-rectangle fallback is the clip — asserted verbatim so a
         // coordinate-space regression cannot hide behind a contains-check.
         let textMask = maskRule("00000000-0000-0000-0000-000000000121")
-        require(textMask?.contains("clip-path: path(\"M 0 20 L 160 20 L 160 100 L 0 100 Z\")") == true,
+        require(maskPath(for: textMask) == "M 0 20 L 160 20 L 160 100 L 0 100 Z",
                 "text mask group does not clip to the layer's bounds rectangle")
         // The ellipse mask contributes curves; the auto-padding background
         // shares the same element here (the drift the fidelity report states).
         let padded = maskRule("00000000-0000-0000-0000-000000000131")
-        require(padded?.contains("clip-path: path(") == true && padded?.contains(" C ") == true,
+        require(maskPath(for: padded)?.contains(" C ") == true,
                 "ellipse mask silhouette lost its curves")
         require(padded?.contains("background:") == true,
                 "padded mask group lost its background box")
@@ -440,6 +448,141 @@ private enum SemanticHTMLPackageCheck {
         require(launcher.contains("nothing is transmitted") == false
                 && launcher.contains("only after you press the button"),
                 "the CodePen review page should state the transmission boundary plainly")
+
+        let imageBoard = Artboard(name: "Image-heavy", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let image = ImageContent(data: Data(repeating: 0, count: 1_600_000),
+                                 naturalSize: CGSize(width: 50, height: 50))
+        let first = Node(name: "First image", frame: CGRect(x: 0, y: 0, width: 50, height: 50),
+                         content: .image(image))
+        var second = Node(name: "Second image", frame: CGRect(x: 200, y: 0, width: 50, height: 50),
+                          content: .image(image))
+        let wallDocument = Document(artboards: [imageBoard], nodes: [first, second])
+        _ = try CodePenPrefillExporter(document: wallDocument).makePackage(artboardID: imageBoard.id)
+        second.frame.origin.x = 50
+        let imageDocument = Document(artboards: [imageBoard], nodes: [first, second])
+        let boundedBundle = SemanticHTMLExporter(document: imageDocument)
+            .makeBundle(artboardIDs: [imageBoard.id],
+                        imageOutput: .inline(maximumBytes: CodePenPrefillExporter.maximumPayloadBytes))
+        require(boundedBundle.artifacts.isEmpty && boundedBundle.inlineImageBytesOverBudget == 4_266_672,
+                "the combined base64 size must stop oversized CodePen artifacts")
+        do {
+            _ = try CodePenPrefillExporter(document: imageDocument).makePackage(artboardID: imageBoard.id)
+            require(false, "expected oversized inline images to fail prefill")
+        } catch CodePenPrefillError.inlineImagesTooLarge {
+            require(CodePenPrefillError.inlineImagesTooLarge.localizedDescription.contains("embedded images"),
+                    "the rejection must explain what made the artboard too large")
+        }
+
+        // A transparent source shrinks to its placed dimensions for 2×
+        // displays, while the editable handoff and opt-out retain its bytes.
+        let source = CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8,
+                               bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        source.setFillColor(red: 1, green: 0, blue: 0, alpha: 0.6)
+        source.fill(CGRect(x: 80, y: 60, width: 240, height: 180))
+        let sourcePNG = NSMutableData()
+        let encoder = CGImageDestinationCreateWithData(sourcePNG, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(encoder, source.makeImage()!, nil)
+        require(CGImageDestinationFinalize(encoder), "transparent source fixture must encode")
+        let transparent = ImageContent(data: sourcePNG as Data,
+                                       naturalSize: CGSize(width: 400, height: 300))
+        let placed = Node(name: "Transparent image", frame: CGRect(x: 12, y: 17, width: 50, height: 37.5),
+                          content: .image(transparent))
+        let transparentDocument = Document(artboards: [imageBoard], nodes: [placed])
+        let imageExporter = SemanticHTMLExporter(document: transparentDocument)
+        let requests = imageExporter.imageRequests()
+        let plan = WebExportImages.prepare(requests)
+        let webBundle = imageExporter.makeBundle()
+        let asset = webBundle.artifacts.first { $0.role == "semantic-image" }!
+        let optimized = asset.data
+        let webHTML = String(decoding: webBundle.artifacts.first { $0.role == "semantic-html" }!.data, as: UTF8.self)
+        let webCSS = String(decoding: webBundle.artifacts.first { $0.role == "semantic-stylesheet" }!.data, as: UTF8.self)
+        require(asset.path.hasPrefix("html/assets/transparent-image-")
+                && webHTML.contains("<img ")
+                && webHTML.contains("src=\"\(asset.path.dropFirst("html/".count))\"")
+                && webHTML.contains("alt=\"\""),
+                "local code must reference the saved raster with a relative img source")
+        require(!webCSS.contains("data:image/") && webCSS.contains("left: 12px")
+                && webCSS.contains("top: 17px") && webCSS.contains("object-fit: fill"),
+                "local CSS must retain the positioned frame without inline raster data")
+        require(plan.imageCount == 1 && plan.resizedCount == 1
+                && plan.originalBytes == transparent.data.count && plan.optimizedBytes == optimized.count,
+                "the comparison must measure the same image bytes emitted by default")
+        require(imageExporter.makeBundle(images: .original).artifacts.first { $0.role == "semantic-image" }?.data
+                == transparent.data,
+                "original-image mode must preserve the source byte for byte")
+        let inlineBudget = ((plan.optimizedBytes + 2) / 3) * 4 - 1
+        let smallerPlan = WebExportImages.prepare(requests, codePenLimit: inlineBudget)
+        require(smallerPlan.outputScale < plan.outputScale
+                && smallerPlan.optimizedInlineBytes <= inlineBudget,
+                "the CodePen size budget should choose a smaller image tier")
+        let optimizedSource = CGImageSourceCreateWithData(optimized as CFData, nil)!
+        let optimizedImage = CGImageSourceCreateImageAtIndex(optimizedSource, 0, nil)!
+        require(optimizedImage.width == 100 && optimizedImage.height == 75,
+                "the optimized image must fit the 2× placed size")
+        let alphaSample = CGContext(data: nil, width: 100, height: 75, bitsPerComponent: 8,
+                                    bytesPerRow: 400, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        alphaSample.draw(optimizedImage, in: CGRect(x: 0, y: 0, width: 100, height: 75))
+        let pixels = alphaSample.data!.assumingMemoryBound(to: UInt8.self)
+        require(pixels[3] == 0 && abs(Int(pixels[37 * 400 + 50 * 4 + 3]) - 153) <= 2,
+                "the optimized image must preserve clear and semitransparent pixels")
+        let originalSource = output.deletingLastPathComponent().appendingPathComponent("Web Images.exph")
+        try HandoffPackageWriter(document: transparentDocument).write(to: originalSource, images: .prepared(plan))
+        let retainedDesign = try JSONDecoder().decode(Document.self,
+            from: Data(contentsOf: originalSource.appendingPathComponent("design.json")))
+        if case .image(let retained) = retainedDesign.nodes[0].content {
+            require(retained.data == transparent.data, "editable handoff source retains the original")
+        } else {
+            require(false, "editable handoff lost the image layer")
+        }
+        let savedAsset = try Data(contentsOf: originalSource.appendingPathComponent(asset.path))
+        require(savedAsset == optimized, "handoff writes the referenced optimized image file")
+        var copy = placed
+        copy.id = UUID()
+        copy.frame.origin.x += 20
+        let duplicate = SemanticHTMLExporter(document: Document(artboards: [imageBoard], nodes: [placed, copy]))
+        let duplicatePlan = WebExportImages.prepare(duplicate.imageRequests())
+        let duplicateBundle = duplicate.makeBundle(images: .prepared(duplicatePlan))
+        require(duplicateBundle.artifacts.filter { $0.role == "semantic-image" }.count == 1
+                && duplicatePlan.optimizedBytes == optimized.count,
+                "two placements of identical pixels must share the saved image and size estimate")
+        let maskShape = Node(name: "Ellipse mask", frame: CGRect(x: 18, y: 20, width: 25, height: 24),
+                             isMaskShape: true, content: .ellipse(EllipseShape(fill: .solid(.white))))
+        var rotatedImage = placed
+        rotatedImage.rotation = 12
+        let maskGroup = Node(name: "Masked image", frame: CGRect(x: 15, y: 14, width: 65, height: 65),
+                             isMask: true, content: .group(children: [maskShape, rotatedImage]))
+        let maskedDocument = Document(artboards: [imageBoard], nodes: [maskGroup])
+        let maskedOutput = output.deletingLastPathComponent().appendingPathComponent("Masked Image.exph")
+        try HandoffPackageWriter(document: maskedDocument).write(to: maskedOutput)
+        let maskedFileName = SemanticHTMLIdentity.artboardFilename(name: imageBoard.name, id: imageBoard.id)
+        let maskedHTML = try String(contentsOf: maskedOutput.appendingPathComponent("html/\(maskedFileName)"),
+                                    encoding: .utf8)
+        let maskedCSS = try String(contentsOf: maskedOutput.appendingPathComponent("html/styles.css"),
+                                   encoding: .utf8)
+        let clipID = "exp-clip-\(imageBoard.id.uuidString.lowercased())-0"
+        let groupID = SemanticHTMLIdentity.nodeDOMID(maskGroup.id, chain: [])
+        let imageID = SemanticHTMLIdentity.nodeDOMID(rotatedImage.id, chain: [])
+        require(maskedHTML.contains("<clipPath id=\"\(clipID)\" clipPathUnits=\"userSpaceOnUse\">")
+                && maskedHTML.contains("data-exp-content=\"group\">\n      <img id=\"\(imageID)\"")
+                && maskedHTML.contains("src=\"\(asset.path.dropFirst("html/".count))\"")
+                && FileManager.default.fileExists(atPath: maskedOutput.appendingPathComponent(asset.path).path),
+                "the masked image must remain a file-backed img inside its SVG-clipped group")
+        require(maskedCSS.contains("#\(groupID) {")
+                && maskedCSS.contains("clip-path: url(#\(clipID))")
+                && maskedCSS.contains("transform: rotate(12deg)")
+                && !maskedCSS.contains("data:image/"),
+                "the mask reference and positioning must stay independent of the raster data")
+
+        let imagePrefill = try CodePenPrefillExporter(document: maskedDocument)
+            .makePackage(artboardID: imageBoard.id)
+        let prefillFields = try JSONSerialization.jsonObject(with: imagePrefill.payloadJSON) as? [String: String]
+        require(prefillFields?["css"]?.contains("data:image/") == true
+                && prefillFields?["css"]?.contains("clip-path: path(") == true
+                && prefillFields?["html"]?.contains("src=\"assets/") == false,
+                "CodePen Prefill must still carry its masked image within the payload")
+        print("ok: linked image files preserve SVG masks, positioning, alpha, deduplication, opt-out, and editable originals")
 
         let mesh = MeshFill(base: .white,points: [MeshPoint(position: CGPoint(x: 0.3,y: 0.4),radius: 0.7,color: .black)])
         let meshBoard = Artboard(name: "Mesh",frame: CGRect(x: 0,y: 0,width: 100,height: 100),background: .mesh(mesh))
