@@ -1286,10 +1286,35 @@ promote them into release gates.
 
 ---
 
-## v2.9 — shipped (2026-11-25)
+## Next native bug and performance release
 
-Build 20 is public on GitHub with the signed Sparkle update and website highlight.
-The installed v2.8→v2.9 update check is tracked in `RELEASE-CHECKLIST-v2.9.md`.
+The owner selected this pass ahead of paid Teams and component/library sync.
+Use [the native audit](NATIVE-EDITOR-AUDIT-2026-12.md) for verification details.
+
+- [x] Fix scoped layer order and bracket routing, including boundary no-ops.
+- [x] Fix Option-drag and gradient target handling, and add keyboard stop controls.
+- [x] Remove synchronous preview decoding and hover-time file reads. Limit drag
+      reflow to managed trees affected by the selection and batch artboard movement.
+- [x] Group common commands in Arrange, File, Object and Design Language. Use
+      the same Layers context actions for pointer and keyboard invocation.
+- [ ] Verify stack order and Undo, Option timing on artboards and layers, gradient
+      tap versus drag, detached-panel input, and menu navigation in Xcode.
+- [ ] Compare cold and warm frame timings with large images, nested components
+      and effects. Use View ▸ Toggle Input and Performance Logging in Debug builds.
+
+- [ ] BUG-087 — transparent raster drop shadows and click-through. Verify live
+      selection on rotated and flipped cutouts, JPG and opaque PNG regression,
+      zoom/pan performance and effects on export. Image alpha is sampled from
+      the cached preview. Drop-shadow spread on alpha images is retained for SVG.
+
+Image Trace (FEAT-103) remains a separate feature release candidate. Scope a
+monochrome/alpha trace first and size color tracing independently.
+
+## v2.9 — development OPEN (2.9 / build 20)
+
+Opened November 9, 2026 after the owner confirms the installed v2.7→v2.8 update
+succeeded. Public v2.8/build 19, release tag, ZIP, notes and updater item remain
+immutable. The website continues to advertise the public 2.8 release.
 
 **Selected focus: Design Language — color modes, spacing tokens and practical
 bindings.** Interaction brief and implementation gates: `DESIGN-LANGUAGE-v2.9.md`.
@@ -1357,9 +1382,8 @@ The checklist tracks what is built and verified for the development release.
       and border width editing on November 25.
 - [x] FEAT-093 saved entry Edit parity — the owner approved the color,
       gradient and type style Edit sheets on November 25.
-- [x] Sign, notarize and verify the universal v2.9 candidate and publish the ZIP.
-- [ ] Verify the live Sparkle feed, website highlight and installed update.
-      See `RELEASE-CHECKLIST-v2.9.md`.
+- [ ] Finish signing, notarizing and verifying the universal v2.9 candidate,
+      then publish the ZIP and Sparkle feed. See `RELEASE-CHECKLIST-v2.9.md`.
 
 The owner moved script-font clipping (BUG-084) and text box trim (FEAT-098)
 to a follow-up on November 25. Investigate the intermittent clipping first,
@@ -3711,6 +3735,65 @@ font import → Phase 9, shadows → Phase 10._
 
 ## Progress Log
 
+- **2026-12-13 — close EXP [design] v2.9.2/build 22.**
+  The owner confirmed that the in-app update from v2.9.1 to v2.9.2 succeeded.
+  The release checklist is complete.
+
+- **2026-12-13 — publish EXP [design] v2.9.2/build 22.** Gradient mode
+  overrides, linked gradient stop colors and the color-mode editor cleanup.
+  Notarized ZIP (14,492,070 bytes) is on GitHub at `v2.9.2` from source
+  `bab983d` on `release/v2.9.2`; the live feed (`fed421f` on `main`) keeps all
+  eight earlier items and verifies against the shipped updater key.
+  Pending: owner confirms the in-app update from v2.9.1.
+
+- **2026-12-13 — saved color/gradient editor: mode tabs + layout cleanup.**
+  Mode tabs (Base | Light | Dark…) replace the "Edit … For" pop-up; a dot marks
+  a mode with its own value (VoiceOver: "overridden"). A status line ("Overridden
+  in Dark" / "Follows the base gradient" / on Base, which modes use it) sits
+  beside an always-present Use Base button, disabled when there's nothing to
+  clear. Gradient/Details now use `EXPSegmented` (interface accent; also fixes
+  the Typography editor) and share one fixed space, so the footer never moves.
+  `PaintEditor` gained opt-in `fillsWidth` and `collapsesKind` ("Linear · Change
+  type…"); the Inspector is unchanged. A gradient mode edit that leaves the
+  value unchanged no longer creates an override. Spec/plan:
+  `docs/superpowers/{specs,plans}/2026-12-13-saved-paint-editor-modes-ui*`.
+
+- **2026-12-13 — two stop-link follow-ups from owner testing.** (1) Editing a
+  swatch from the Design Language panel opened the editor in the DOCUMENT's
+  mode while the panel previews the PAGE's mode, so a Dark-looking swatch was
+  edited in Light (owner's `color-modes.design`: page Dark, document Light,
+  `--green` gained a Light override). The panel now opens the editor on the
+  mode it shows. (2) Color controls write on a plain click (opacity slider at
+  100% writes the identical color); that counted as a hand edit and unlinked
+  stops. `GradientFill.setColor(_:ofStopAt:)`, `MeshFill.setBase` and
+  `MeshFill.setColor(_:ofPoint:)` now unlink only on a real change (checked).
+
+- **2026-12-13 — gradient stops, mesh points and mesh base link to saved colors.**
+  Each stop/point (and the mesh base) can link to a saved solid; the link
+  lives on the stop (`colorLink` / `baseLink`) and `color` stays the resolved
+  value, so renderers and older builds need nothing new. Linked colors follow
+  their swatch per color mode and on edit (every commit refreshes them);
+  hand-editing a linked color unlinks that stop; deleting a swatch keeps the
+  color and drops the link. Exports keep the reference: Guide `tokens.css`
+  writes `var(--name)` inside gradients (no redundant mode lines), DTCG stop
+  colors are `{color.name}`, handoff CSS writes `var(--exp-linked-name, …)`.
+  Spec/plan: `docs/superpowers/specs|plans/2026-12-13-gradient-stop-color-links*`.
+  Also: `sortedStops` no longer rebuilds stops field by field (it dropped new
+  fields); the gradient stop Picker no longer logs "selection nil is invalid";
+  the artboard mode picker sizes to its mode name and has a visible bezel.
+  Not yet clicked through by the owner.
+
+- **2026-12-13 — gradient swatches switch per color mode; saved-color menu names its pick.**
+  Gradient (linear, radial, mesh) swatches now take Light/Dark/custom mode
+  values and swatch aliases exactly like solids. A mode value keeps the
+  swatch's kind, stored as `DLTokenValue.paint` (older builds read it as a
+  preserved value and draw the base). One resolver (`DesignLanguage.paint(for:in:)`)
+  feeds the canvas, panel, Guide CSS/DTCG and HTML export. The Colors &
+  Gradients table opens gradient mode cells; the editor offers a "Choose Saved
+  Gradient" menu and a gradients-only paint editor. "Choose Saved Color" now
+  shows the matching saved color instead of snapping back. Covered by a new
+  check in `verify_design_tokens.sh` (47 pass); both schemes build. Not yet
+  clicked through by the owner.
 - **2026-12-07 — close EXP [design] v2.9.1/build 21.**
   The owner confirmed that the in-app update from v2.9 to v2.9.1 succeeded.
   The release checklist is complete.
@@ -3719,6 +3802,159 @@ font import → Phase 9, shadows → Phase 10._
   The signed GitHub ZIP matches the owner’s notarized Xcode export. The public
   ZIP passed signature verification, and the live Sparkle feed serves build 21
   with all seven previous entries intact.
+
+- **2026-12-07 — owner approves the native editor patch.**
+  Live checks passed for duplication, first clicks in the color picker,
+  layer stepping, and large-document interaction in `spite.design`.
+  The owner also confirmed the separate image assets and SVG-masked HTML
+  export visually. Prepared v2.9.1/build 21 as the next Sparkle update after
+  the published v2.9/build 20. See the v2.9.1 release checklist for
+  distribution status.
+
+- **2026-12-07 — preserve SVG image masks in local HTML.**
+  Semantic HTML and Handoff HTML keep masked rasters in `assets/` as
+  file-backed `img` elements. CSS references an SVG `clipPath` on the mask
+  group, preserving each layer's position and transform. CodePen Prefill
+  keeps its embedded images and CSS paths. The semantic export suite covers
+  a rotated transparent image, SVG clip references, and the CodePen payload.
+  The full app typecheck and ONI artwork smoke export passed. The local
+  headless browser attempts did not complete, so visual verification is pending.
+  [CSS Masking specification](https://www.w3.org/TR/css-masking/#ClipPathElement)
+
+- **2026-12-07 — write file-backed images in local web exports.**
+  Semantic HTML folders and Handoff HTML write optimized or original images
+  to `assets/` and reference them with relative `img` URLs. The stylesheet
+  retains layout and transforms, and identical image files are reused.
+  Component image renditions account for their largest state geometry.
+  CodePen Prefill still embeds images in its JSON payload. The Handoff suite,
+  anchored relationship checks, and ONI artwork export passed.
+
+- **2026-12-07 — optimize images by default in code exports.**
+  Semantic HTML, the HTML in Handoff packages, and CodePen now compare the
+  included images' original and optimized byte totals before export. The
+  original-image checkbox preserves source bytes. Local code exports target
+  2× placed size, and CodePen can step down to a smaller labeled preview
+  to fit the handoff budget. The optimizer uses native encoders and retains
+  transparency, with PNG when AVIF is unavailable. The document and the
+  Handoff package's editable design.json retain their source images.
+  The real zine-page generated a 1,488,796-byte CodePen payload with its
+  19 image references at the 25% preview tier. No browser submission was
+  needed for the check. The semantic fixture and native Swift typecheck
+  passed, with the live sheet still pending verification.
+
+- **2026-12-07 — explain and reject oversized CodePen handoffs early.**
+  The owner reported a title-only CodePen failure on the zine artboard.
+  Seventeen directly attached image layers account for at least 275 MiB of
+  embedded Base64 before CSS or JSON overhead. EXP's prefill limit is 4 MiB.
+  The CodePen export now checks cumulative inline image size before encoding
+  the image that crosses the limit, and the native alert displays the reason.
+  The Handoff fixture passed, including ordinary prefill, wall-layer exclusion,
+  and rejection of two images whose combined size crosses the limit.
+
+- **2026-12-07 — fix the low-zoom rectangle around cached artwork.**
+  The owner confirmed faster gestures and reported a colored outline around
+  the ONI lettering at low zoom. The complex gradient cache now rasterizes
+  the filled outline into a transparent sRGB preview at cache resolution.
+  The canvas and group shadow compositor draw that alpha image directly.
+  Gradient or geometry edits refresh the preview, and exports still use the
+  vector artwork. Offscreen checks with the actual lettering passed at nine
+  zoom levels and two fractional positions each. The old live artifact did
+  not reproduce offscreen. A focused probe verified visible coverage,
+  translation, and gradient refresh.
+
+- **2026-12-07 — cache complex gradient outline coverage on the canvas.**
+  Live ONI artwork diagnostics put roughly 390–535 ms per busy frame in layer
+  rendering. Four copies of outlined lettering each render 14,133 anchors in
+  2,805 contours. The gradient clip is rasterized for the fill and repeated
+  for the group shadow. In a production-renderer replay, removing noise, live
+  text or images individually made little difference. Disabling shadows
+  roughly halved the cost, and hiding those four paths reduced a 750 ms frame
+  to about 77 ms.
+  The canvas now caches bounded, node-local coverage for complex gradient fills
+  with zero stroke width. Pan and translation reuse coverage, gradient paint
+  stays live, and point edits invalidate stale coverage. The replay confirmed
+  the speedup at the saved camera and exercised pan, zoom and in-memory layer
+  movement. Export still uses the vector paths. Live verification of the
+  updated build remains open.
+
+- **2026-12-07 — reduce pan/zoom snapshot stalls on large viewports.**
+  A runtime log recorded a 619 ms halo capture. The ONI streaming artwork's
+  saved viewport would allocate about 33 million pixels for a balanced Retina
+  halo. Camera gestures now draw the first frame live, cap temporary snapshots
+  near 8 million pixels, and check coverage against the incoming camera
+  position. Viewport-only captures are skipped when they cannot cover the pan.
+  Camera backoff is independent of drag snapshots. Scroll and pinch now feed
+  the existing input-to-frame diagnostics. The app target passed typechecking.
+  The artwork replay was stopped when the owner reported system-wide input
+  trouble. Live pan, zoom and layer drag verification remains open.
+
+- **2026-12-07 — fix canvas drag and Paste build errors.**
+  The drag-hover cache now uses the document's optional Int generation, fixing
+  both the cache comparison and tuple assignment. Paste menu validation again
+  checks supported external content while drag-hover retains its lightweight
+  probe. All 102 Swift sources in the app target passed direct typechecking.
+
+- **2026-12-07 — fix the native menu build error.**
+  Adding Design Language left eleven direct declarations in one SwiftUI
+  commands block. Moved the View group into the second block, keeping its
+  system View placement. A focused SwiftUI typecheck reproduced the original
+  error at the View group and passed with the corrected command blocks.
+
+- **2026-12-07 — native audit reliability, performance and menu pass.**
+  Layer stacking now moves within the visible artboard, Wall or group stack.
+  Option-drag samples motion and release for both nodes and artboards. Gradient
+  handles use nearest-hit selection, retain the pointer's grab offset, and
+  distinguish a tap from a drag. The paint editor has native stop selection
+  and an Add Stop action. Drag-hover checks pasteboard types once per payload.
+  Canvas previews decode on a serial background queue with two pending jobs per
+  canvas. Shape drags reflow affected managed trees and board drags batch root
+  positions. Menus group File and Object commands, expose stack order directly
+  in Arrange and collect token commands in Design Language. The shared Layers
+  context entries capture their selection for pointer and keyboard routes.
+  Layer-stack, node-tree, Design Language and transparent-image checks passed,
+  along with focused probes for gradient hits, duplication timing, and preview
+  scheduling. Xcode blocked manifest diagnostics at the Sparkle cache, and a
+  direct app typecheck hit the Observation plugin-launch restriction. Debug
+  input logging is available for the remaining live focus and performance checks.
+
+- **2026-12-07 — transparent image fixes and Image Trace scope.**
+  The owner requested cutout shadows and click-through ahead of Teams and
+  component/library sync. BUG-087 uses the image pixels as the shadow caster
+  on canvas and PNG/PDF and samples a bounded hit map built from decoded
+  previews off the main thread. The focused fixture passed for asymmetric
+  transparency, a hole, flips, shadow placement, and a semi-transparent
+  source painted once. The preview exposes the existing SVG-only spread
+  limitation for alpha casters. The semantic Handoff suite passed. The full
+  effect sweep still hits the baseline Layer Blur assertion, and Xcode stops
+  at the Sparkle manifest cache. Live canvas and profiling checks remain open.
+  FEAT-103 records a separate Image Trace candidate using editable paths.
+
+- **2026-12-07 — native editor audit and web authoring milestones.**
+  The owner puts the native reliability, performance and menu audit ahead of
+  paid Teams work. The [native audit](NATIVE-EDITOR-AUDIT-2026-12.md) records a
+  reproduced one-step z-order bug across artboard stacks, source findings in
+  duplication and gradient gestures, a detached-panel focus test matrix, and a
+  measured cold PNG decode path. It also proposes a new menu order and shared
+  pointer/keyboard context actions. Model, vector, token and handoff checks
+  passed. Xcode UI verification stopped at package cache permissions, so click
+  delivery and in-app profiling stay open. The [web plan](WEB-AUTHORING-PLAN.md)
+  keeps authoring deferred and records a browser review milestone, alpha and
+  beta scopes, and estimates measured from a funded start.
+
+- **2026-12-07 — assessed a browser version for mixed-OS teams.**
+  Proposed keeping the Mac editor as the first authoring surface and using
+  the existing Design Language Guide and selected semantic Handoff exports
+  to test browser-based inspection and review. FEAT-092 hosted Guide sharing
+  and FEAT-086 component and token review are the existing roadmap anchors.
+  The first discovery question is whether Windows/Linux teammates need to
+  author designs or primarily inspect, compare and approve work. Changeset
+  proposals would build on the pending FEAT-084 contract. A browser editor
+  would need a new rendering and interaction layer, plus round-trip checks
+  for document IDs, component references, token bindings and unknown fields.
+  A private hosted pilot would need team permissions and explicit publishing
+  of selected exports. All 46 Design Language checks passed and generated a
+  standalone Guide fixture. Chromium and WebKit exited before loading it in
+  this environment. Browser and mixed-OS testing remain open.
 
 - **2026-12-07 — prepare EXP [design] v2.9.1/build 21.**
   The owner verified first-click color controls, duplication, layer stepping,
@@ -3736,8 +3972,10 @@ font import → Phase 9, shadows → Phase 10._
   The owner exported the Developer ID app. Xcode confirmed the distribution
   was ready. The export matches the archive UUIDs on arm64 and x86_64, and
   the strict signatures, entitlements and ZIP extraction pass. The same
-  stapled notarization ticket is present after extraction. The release ZIP
-  and remaining Sparkle steps are recorded in `RELEASE-CHECKLIST-v2.9.md`.
+  stapled notarization ticket is present after extraction. GitHub holds a
+  draft with the verified ZIP and the frozen `release/v2.9` source. Sparkle
+  signing awaits the owner’s Keychain. The release ZIP and remaining steps
+  are recorded in `RELEASE-CHECKLIST-v2.9.md`.
 
 - **2026-11-25 — v2.9 release scope and website feature.**
   The owner moved script-font clipping and text box trim to a follow-up and

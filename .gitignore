@@ -43,6 +43,8 @@ docs/*
 !docs/WEB-SVG-FIDELITY-INVENTORY.md
 !docs/STORYBOOK-COMPATIBILITY-MATRIX.md
 !docs/ACCESSIBILITY-CONTROL-AUDIT.md
+!docs/NATIVE-EDITOR-AUDIT-2026-12.md
+!docs/WEB-AUTHORING-PLAN.md
 # SANAA-PLAN is the authoritative Sanaa design, referenced by BACKLOG, ROADMAP,
 # AGENTS.md and CLAUDE.md. It was untracked until 2026-08-25, so a fresh clone
 # would have lost the plan every one of those files points at.
@@ -113,3 +115,4 @@ output/a11y/
 # Team discovery implementation and the owner’s reusable message packet
 !docs/launch/MESSAGING-AND-TEAM-DISCOVERY-2026-11.md
 !docs/launch/TEAM-RESEARCH-2026-11.md
+!docs/superpowers/

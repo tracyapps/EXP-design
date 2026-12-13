@@ -2458,7 +2458,14 @@ ROADMAP.md (which holds the phase plan + the Progress Log). Use ROADMAP for
 - Type: bug
 - Priority: P2
 - Area: layers · canvas · perf
-- Status: open — WATCHING, not yet reproducible
+- Status: artboard stack fix implemented and model-verified. Live keyboard and
+  Undo verification and the separate deep-nesting report remain open.
+- December 7 audit reproduced a distinct cause for this symptom. A root layer
+  can consume a step crossing an adjacent layer from another artboard or the
+  Wall in the page array. The Layers panel filters that array by ownership, so
+  the visible stack keeps its order on that step. Bring to Front crosses the
+  gap immediately. [Audit fixture and proposed scope](NATIVE-EDITOR-AUDIT-2026-12.md#input-and-correctness).
+  The earlier report about deep nesting still needs an event and selection trace.
 - Repro/Detail: Owner, 2026-08-11, while confirming BUG-031: *"there was a moment where
   a text layer wasn't moving up and down... but then it resolved itself moments later."*
   No reliable repro. Owner is watching for it, and suspects deep nesting —
@@ -3547,6 +3554,39 @@ ROADMAP.md (which holds the phase plan + the Progress Log). Use ROADMAP for
   importers and the semantic export contract.
 - Fidelity check before building either: every option must map to something
   that survives export (CSS flex/grid sizing), or it is canvas-only behavior.
+
+### BUG-087 — Transparent raster images cast rectangular shadows and block selection through clear pixels
+- Type: bug · Priority: P1 · Area: canvas, rendering and export
+- Status: implemented for the next native stability release, live verification pending.
+- Canvas and PNG/PDF cast drop shadows from image alpha, including interior holes.
+  Existing SVG filters already use source alpha. Alpha drop-shadow spread is
+  kept in the document and applied by SVG. The inspector discloses this for
+  alpha images with a nonzero spread. Opaque image casting retains box spread.
+- Canvas hit tests sample a small alpha map from the existing decoded preview
+  using a bounded background queue. A cold or evicted map temporarily uses the
+  image bounds. Any visible alpha in a sample is selectable. The Layers panel
+  still provides direct image selection, including fully transparent images.
+- Verify a cutout over another layer on a real canvas, including a transparent
+  hole, flipped/rotated images, cold then warm navigation, and large alpha PNGs
+  with effects stacked. Confirm no new stalls or missing shadows when panning
+  and zooming. Use `scripts/verify_effect_export_coverage.sh --image-alpha-only`
+  for the decoded alpha and end-to-end export regression fixture.
+
+### FEAT-103 — Image Trace into editable paths
+- Type: feature · Status: scoped candidate for a separate feature release.
+- Start with **Trace Image…** for an alpha cutout or a high-contrast monochrome
+  bitmap. Preview threshold and detail, then create editable multi-contour
+  `PathShape` layers as a separate result in one undo step. Preserve holes,
+  islands, placement, rotation and flips. Reuse the existing curve-fitting and
+  point-editing tools where appropriate.
+- Spike thresholded alpha/luminance contour extraction. Apple Vision offers
+  bounded contour detection for high-contrast inputs. Compare its output with
+  binary-mask contouring on a logo, ink drawing and the owner's cutout PNGs.
+  Measure node and anchor counts, missing holes, and SVG output. Keep preview
+  computation cancellable and off the main thread. Start with a single color.
+- Color tracing adds palette quantization, segmentation, layer ordering, and
+  a larger fidelity and performance test matrix. Size it from the monochrome
+  prototype and actual artwork. [Apple Vision contour detection](https://developer.apple.com/documentation/vision/vndetectcontoursrequest).
 
 ### BUG-086 — Design Language gutter covers the Code view
 
