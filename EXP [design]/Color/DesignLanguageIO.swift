@@ -294,11 +294,14 @@ enum DesignLanguageIO {
     }
 
     /// The CSS value for a paint: hex for a solid, a gradient function otherwise.
-    static func css(for paint: Paint) -> String {
+    /// - Parameter reference: the CSS for a saved color a stop, mesh point or mesh
+    ///   base links to (`var(--brand)`), given its id and resolved color; nil
+    ///   writes the literal. This is how a gradient follows its color tokens.
+    static func css(for paint: Paint, reference: (UUID, RGBAColor) -> String? = { _, _ in nil }) -> String {
         switch paint {
         case .solid(let c):    return ColorMath.string(c, .hex)
-        case .mesh(let m): return (try? m.cssBackground()) ?? "none"
-        case .gradient(let g): return cssGradient(g)
+        case .mesh(let m): return (try? m.cssBackground(reference: reference)) ?? "none"
+        case .gradient(let g): return cssGradient(g, reference: reference)
         case .pattern(let p):
             // FEAT-062. A pattern tile has no CSS colour value. Its fallback hex
             // is the honest stand-in for a custom property, and it is what the
@@ -311,9 +314,13 @@ enum DesignLanguageIO {
 
     /// Convenience CSS gradient string. EXP angles use a y-down canvas (0° points
     /// right); CSS uses 0° pointing up, so the exact conversion adds 90°.
-    static func cssGradient(_ g: GradientFill,size: CGSize = CGSize(width: 1,height: 1)) -> String {
+    static func cssGradient(_ g: GradientFill,size: CGSize = CGSize(width: 1,height: 1),
+                            reference: (UUID, RGBAColor) -> String? = { _, _ in nil }) -> String {
         let stops = g.sortedStops
-            .map { "\(ColorMath.string($0.color, .hex)) \(Int(($0.position * 100).rounded()))%" }
+            .map { stop in
+                let color = stop.colorLink.flatMap { reference($0, stop.color) } ?? ColorMath.string(stop.color, .hex)
+                return "\(color) \(Int((stop.position * 100).rounded()))%"
+            }
             .joined(separator: ", ")
         switch g.kind {
         case .linear:

@@ -28,6 +28,9 @@ struct EXPSegmented<Value: Hashable>: View {
         var accessibilityLabel: String? = nil
         /// Sighted hover help; accessibility always uses the stable name above.
         var help: String? = nil
+        /// A small dot after the label, and this text as the VoiceOver value
+        /// ("overridden"). nil = no marker.
+        var badge: String? = nil
         var id: Value { value }
     }
 
@@ -46,10 +49,7 @@ struct EXPSegmented<Value: Hashable>: View {
                     selection = seg.value
                     focusedValue = seg.value
                 } label: {
-                    HStack(spacing: 5) {
-                        if let icon = seg.icon { Image(systemName: icon).font(.system(size: 11)) }
-                        if let label = seg.label { Text(label).fixedSize(horizontal: equalWidth,vertical: false) }
-                    }
+                    segmentContent(seg, selected: sel)
                     .font(.system(size: segmentFontSize, weight: sel ? .medium : .light))
                     .foregroundStyle(sel ? EXPColor.accentForeground : EXPColor.textSecondary)
                     .padding(.horizontal, 10)
@@ -63,8 +63,9 @@ struct EXPSegmented<Value: Hashable>: View {
                 .focusable(sel)
                 .focused($focusedValue, equals: seg.value)
                 .onMoveCommand { move(from: seg.value, direction: $0) }
-                .help(seg.help ?? seg.accessibilityLabel ?? seg.label ?? "")
+                .help(helpText(seg))
                 .accessibilityLabel(seg.accessibilityLabel ?? seg.label ?? "")
+                .accessibilityValue(seg.badge ?? "")
                 .accessibilityAddTraits(sel ? [.isSelected] : [])
             }
         }
@@ -74,6 +75,26 @@ struct EXPSegmented<Value: Hashable>: View {
         .overlay(RoundedRectangle(cornerRadius: EXPMetric.radiusControl, style: .continuous)
             .strokeBorder(EXPColor.borderSoft, lineWidth: EXPMetric.strokeHairline))
         .animation(EXPMotion.fast, value: selection)
+    }
+
+    /// Split out of `body` so the type checker can handle the segment loop.
+    private func segmentContent(_ seg: Segment, selected: Bool) -> some View {
+        HStack(spacing: 5) {
+            if let icon = seg.icon { Image(systemName: icon).font(.system(size: 11)) }
+            if let label = seg.label { Text(label).fixedSize(horizontal: equalWidth,vertical: false) }
+            if seg.badge != nil {
+                // On the selected segment the accent fill would hide an accent dot.
+                Circle().fill(selected ? EXPColor.accentForeground : EXPColor.accent)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func helpText(_ seg: Segment) -> String {
+        let base = seg.help ?? seg.accessibilityLabel ?? seg.label ?? ""
+        guard let badge = seg.badge else { return base }
+        return base.isEmpty ? badge : "\(base) · \(badge)"
     }
 
     private func move(from value: Value, direction: MoveCommandDirection) {

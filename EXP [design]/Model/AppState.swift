@@ -34,6 +34,8 @@ import Observation
 struct CopiedGradientStop: Equatable, Sendable {
     var color: RGBAColor
     var position: Double
+    /// Pasting a linked stop pastes the link too.
+    var colorLink: UUID? = nil
 }
 
 /// App-wide defaults for the next text node. Unlike selection/camera state this

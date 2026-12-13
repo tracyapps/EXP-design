@@ -18,8 +18,11 @@ import CoreGraphics
 /// One color stop of a gradient. `position` is 0…1 along the gradient.
 struct GradientStop: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
+    /// Always the resolved color, so renderers and older builds never need the link.
     var color: RGBAColor
     var position: Double
+    /// A saved solid color this stop follows (per color mode). nil = literal.
+    var colorLink: UUID? = nil
 
     nonisolated init(id: UUID = UUID(), color: RGBAColor, position: Double) {
         self.id = id
@@ -182,7 +185,9 @@ struct GradientFill: Codable, Equatable, Sendable {
 
     /// Stops in draw order (ascending position), clamped to 0…1.
     var sortedStops: [GradientStop] {
-        stops.map { GradientStop(id: $0.id, color: $0.color, position: min(1, max(0, $0.position))) }
+        // Copy, then clamp: rebuilding a stop field by field would drop newer
+        // fields (its color link).
+        stops.map { var stop = $0; stop.position = min(1, max(0, stop.position)); return stop }
             .sorted { $0.position < $1.position }
     }
 
@@ -302,16 +307,16 @@ struct GradientFill: Codable, Equatable, Sendable {
     /// explicit line onto the CSS one turns offset and length into stop percentages
     /// (which CSS permits outside 0–100%). Without an explicit line this returns the
     /// stops unchanged, so ordinary gradients export byte-for-byte as before.
-    func cssStopPositions(in rect: CGRect) -> [(color: RGBAColor, position: Double)] {
+    func cssStopPositions(in rect: CGRect) -> [(color: RGBAColor, position: Double, link: UUID?)] {
         let ordered = sortedStops
         guard kind == .linear, start != nil, end != nil else {
-            return ordered.map { (color: $0.color, position: Double($0.position)) }
+            return ordered.map { (color: $0.color, position: Double($0.position), link: $0.colorLink) }
         }
         let (p0, p1) = angleLinearPoints(in: rect)
         let lx = p1.x - p0.x, ly = p1.y - p0.y
         let length2 = lx * lx + ly * ly
         guard length2 > 1e-9 else {
-            return ordered.map { (color: $0.color, position: Double($0.position)) }
+            return ordered.map { (color: $0.color, position: Double($0.position), link: $0.colorLink) }
         }
         let (s, e) = linearPoints(in: rect)
         // Projection of a point onto the CSS line, as a fraction of its length.
@@ -319,7 +324,7 @@ struct GradientFill: Codable, Equatable, Sendable {
             Double(((p.x - p0.x) * lx + (p.y - p0.y) * ly) / length2)
         }
         let a = t(s), b = t(e) - t(s)
-        return ordered.map { (color: $0.color, position: a + Double($0.position) * b) }
+        return ordered.map { (color: $0.color, position: a + Double($0.position) * b, link: $0.colorLink) }
     }
 }
 
@@ -424,6 +429,64 @@ enum Paint: Codable, Equatable, Sendable {
     var isPattern: Bool { if case .pattern = self { return true }; return false }
     var patternValue: PatternRef? { if case .pattern(let p) = self { return p }; return nil }
 
+    /// Which mode overrides a swatch of this paint accepts. Linear, radial and
+    /// mesh gradients can stand in for one another; patterns have no modes.
+    var modeOverrideKind: ModeOverrideKind? {
+        switch self {
+        case .solid: return .solid
+        case .gradient, .mesh: return .gradient
+        case .pattern: return nil
+        }
+    }
+    enum ModeOverrideKind: Sendable { case solid, gradient }
+
+    // MARK: Color links — stops, mesh points and the mesh base can follow a saved solid.
+
+    var hasColorLinks: Bool {
+        switch self {
+        case .gradient(let g): return g.stops.contains { $0.colorLink != nil }
+        case .mesh(let m): return m.baseLink != nil || m.points.contains { $0.colorLink != nil }
+        case .solid, .pattern: return false
+        }
+    }
+
+    /// The saved colors this paint links to.
+    var colorLinkIDs: Set<UUID> {
+        switch self {
+        case .gradient(let g): return Set(g.stops.compactMap(\.colorLink))
+        case .mesh(let m): return Set(m.points.compactMap(\.colorLink) + (m.baseLink.map { [$0] } ?? []))
+        case .solid, .pattern: return []
+        }
+    }
+
+    /// Linked colors replaced by `color(id)`. A link it can't resolve keeps its last color.
+    func resolvingColorLinks(_ color: (UUID) -> RGBAColor?) -> Paint {
+        switch self {
+        case .gradient(var g):
+            for i in g.stops.indices { if let id = g.stops[i].colorLink, let c = color(id) { g.stops[i].color = c } }
+            return .gradient(g)
+        case .mesh(var m):
+            if let id = m.baseLink, let c = color(id) { m.base = c }
+            for i in m.points.indices { if let id = m.points[i].colorLink, let c = color(id) { m.points[i].color = c } }
+            return .mesh(m)
+        case .solid, .pattern: return self
+        }
+    }
+
+    /// The same paint with links to `ids` removed; colors are kept.
+    func removingColorLinks(to ids: Set<UUID>) -> Paint {
+        switch self {
+        case .gradient(var g):
+            for i in g.stops.indices where g.stops[i].colorLink.map(ids.contains) == true { g.stops[i].colorLink = nil }
+            return .gradient(g)
+        case .mesh(var m):
+            if m.baseLink.map(ids.contains) == true { m.baseLink = nil }
+            for i in m.points.indices where m.points[i].colorLink.map(ids.contains) == true { m.points[i].colorLink = nil }
+            return .mesh(m)
+        case .solid, .pattern: return self
+        }
+    }
+
     static let white = Paint.solid(.white)
     static let black = Paint.solid(.black)
     static let clear = Paint.solid(.clear)
@@ -481,18 +544,21 @@ struct MeshPoint: Codable, Equatable, Identifiable, Sendable {
     var angle: Double = 0
     var color: RGBAColor
     var opacity: Double = 1
+    /// A saved solid color this point follows; `color` stays the resolved value.
+    var colorLink: UUID? = nil
     init(id: UUID = UUID(),position: CGPoint,radius: Double,color: RGBAColor,opacity: Double = 1,
          radiusY: Double? = nil,angle: Double = 0) {
         self.id = id; self.position = position; self.radius = radius; self.color = color
         self.opacity = opacity; self.radiusY = radiusY; self.angle = angle
     }
-    private enum CodingKeys: String,CodingKey { case id,position,radius,radiusY,angle,color,opacity }
+    private enum CodingKeys: String,CodingKey { case id,position,radius,radiusY,angle,color,opacity,colorLink }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self,forKey: .id); position = try c.decode(CGPoint.self,forKey: .position)
         radius = try c.decode(Double.self,forKey: .radius); radiusY = try c.decodeIfPresent(Double.self,forKey: .radiusY)
         angle = try c.decodeIfPresent(Double.self,forKey: .angle) ?? 0
         color = try c.decode(RGBAColor.self,forKey: .color); opacity = try c.decode(Double.self,forKey: .opacity)
+        colorLink = try c.decodeIfPresent(UUID.self,forKey: .colorLink)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -500,6 +566,7 @@ struct MeshPoint: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(radiusY,forKey: .radiusY)
         if angle != 0 { try c.encode(angle,forKey: .angle) }
         try c.encode(color,forKey: .color); try c.encode(opacity,forKey: .opacity)
+        try c.encodeIfPresent(colorLink,forKey: .colorLink)
     }
     var geometry: RadialGradientGeometry {
         get { RadialGradientGeometry(center: position,radius: CGSize(width: radius,height: radiusY ?? radius),angle: angle) }
@@ -513,6 +580,8 @@ struct MeshFill: Codable, Equatable, Sendable {
     /// Back to front; CSS reverses this order because its first image is on top.
     var points: [MeshPoint]
     var version = 1
+    /// A saved solid color the base follows; `base` stays the resolved value.
+    var baseLink: UUID? = nil
 
     static func seeded(base: RGBAColor) -> Self {
         MeshFill(base: base,points: [
@@ -520,13 +589,14 @@ struct MeshFill: Codable, Equatable, Sendable {
             MeshPoint(position: CGPoint(x: 0.8,y: 0.7),radius: 0.85,color: RGBAColor(r: 0,g: 0.8,b: 1,a: 1))])
     }
     enum ValidationError: Error { case invalidData }
-    private enum CodingKeys: String, CodingKey { case version, base, points }
+    private enum CodingKeys: String, CodingKey { case version, base, points, baseLink }
     init(base: RGBAColor, points: [MeshPoint] = []) { self.base = base; self.points = points }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decode(Int.self, forKey: .version)
         base = try c.decode(RGBAColor.self, forKey: .base)
         points = try c.decode([MeshPoint].self, forKey: .points)
+        baseLink = try c.decodeIfPresent(UUID.self, forKey: .baseLink)
         try validate()
     }
     func encode(to encoder: Encoder) throws {
@@ -535,6 +605,7 @@ struct MeshFill: Codable, Equatable, Sendable {
         try c.encode(version,forKey: .version)
         try c.encode(base,forKey: .base)
         try c.encode(points,forKey: .points)
+        try c.encodeIfPresent(baseLink,forKey: .baseLink)
     }
     func validate() throws {
         func validColor(_ c: RGBAColor) -> Bool {
@@ -565,16 +636,25 @@ struct MeshFill: Codable, Equatable, Sendable {
     }
     /// Standards-readable CSS background shorthand, with exact sRGB channel
     /// values. Each point fades to its SAME RGB at zero alpha (no dark fringe).
-    func cssBackground(size: CGSize = CGSize(width: 1,height: 1)) throws -> String {
+    /// - Parameter reference: the CSS for a linked saved color (`var(--brand)`),
+    ///   given its id and resolved color, or nil for the literal. Linked point
+    ///   colors use `color-mix` so opacity and the transparent edge still apply.
+    func cssBackground(size: CGSize = CGSize(width: 1,height: 1),
+                       reference: (UUID, RGBAColor) -> String? = { _, _ in nil }) throws -> String {
         try validate()
         if points.contains(where: { $0.angle != 0 }) { return try EllipseCSSBackground(paint: .mesh(self),size: size).css() }
         func color(_ c: RGBAColor, _ opacity: Double = 1) -> String {
             "rgba(\(c.r * 255), \(c.g * 255), \(c.b * 255), \(c.a * opacity))"
         }
-        let layers = points.reversed().map { p in
-            "radial-gradient(ellipse \(p.radius * 100)% \((p.radiusY ?? p.radius) * 100)% at \(p.position.x * 100)% \(p.position.y * 100)%, \(color(p.color,p.opacity)) 0%, \(color(p.color,0)) 100%)"
+        func pointColor(_ p: MeshPoint, _ opacity: Double) -> String {
+            guard let link = p.colorLink, let variable = reference(link, p.color) else { return color(p.color, opacity) }
+            return opacity >= 1 ? variable : "color-mix(in srgb, \(variable) \(opacity * 100)%, transparent)"
         }
-        return (layers + [color(base)]).joined(separator: ", ")
+        let layers = points.reversed().map { p in
+            "radial-gradient(ellipse \(p.radius * 100)% \((p.radiusY ?? p.radius) * 100)% at \(p.position.x * 100)% \(p.position.y * 100)%, \(pointColor(p,p.opacity)) 0%, \(pointColor(p,0)) 100%)"
+        }
+        let baseColor = baseLink.flatMap { reference($0, base) } ?? color(base)
+        return (layers + [baseColor]).joined(separator: ", ")
     }
     func cssDeclarations(size: CGSize = CGSize(width: 1,height: 1)) throws -> String {
         "background: \(try cssBackground(size: size)); --exp-mesh-v1: \"\(try metadata())\";"
@@ -667,5 +747,33 @@ struct EllipseCSSBackground: Codable,Equatable {
               let record = try? JSONDecoder().decode(Self.self,from: payload),
               (try? record.svg()) == source else { return nil }
         return record
+    }
+}
+
+// MARK: Hand edits of linked colors
+//
+// A color chosen by hand replaces a link. Color controls also write on a plain
+// click (a tap on the opacity slider at 100% writes back the identical color),
+// and that is not an edit, so writing the color a stop already has keeps its link.
+
+extension GradientFill {
+    mutating func setColor(_ color: RGBAColor, ofStopAt index: Int) {
+        guard stops.indices.contains(index), stops[index].color != color else { return }
+        stops[index].color = color
+        stops[index].colorLink = nil
+    }
+}
+
+extension MeshFill {
+    mutating func setBase(_ color: RGBAColor) {
+        guard base != color else { return }
+        base = color
+        baseLink = nil
+    }
+
+    mutating func setColor(_ color: RGBAColor, ofPoint id: UUID) {
+        guard let i = points.firstIndex(where: { $0.id == id }), points[i].color != color else { return }
+        points[i].color = color
+        points[i].colorLink = nil
     }
 }

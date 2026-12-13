@@ -137,21 +137,26 @@ enum DesignLanguageGuideBuilder {
             case .gradient, .mesh: section = "Gradients"
             case .pattern: section = "Preserved Values"
             }
-            let base = paintValue(asset.value, background: pairs[language.baseModeID?.uuidString ?? ""] ?? .white)
+            // Stops linked to saved colors are written as references to them.
+            let cssReference: (UUID, RGBAColor) -> String? = { id, _ in names.variables[id].map { "var(--\($0))" } }
+            let jsonReference: (UUID) -> String? = { names.paths[$0].map(reference) }
+            let base = paintValue(asset.value, background: pairs[language.baseModeID?.uuidString ?? ""] ?? .white,
+                                  reference: cssReference)
             var row = DesignLanguageGuide.Row(
                 id: asset.id.uuidString, name: asset.name.isEmpty ? base.text : asset.name, section: section,
                 group: displayGroup(asset.group, category: language.category(asset.categoryID)),
                 role: "", notes: asset.notes, deprecated: asset.deprecated,
                 uses: uses[asset.id] ?? 0, base: base)
-            let token = paintToken(asset.value, notes: asset.notes, deprecated: asset.deprecated)
+            let token = paintToken(asset.value, notes: asset.notes, deprecated: asset.deprecated, reference: jsonReference)
             var entry = Entry(row: row, cssBase: asset.value.isPattern ? nil : base.text, dtcgBase: token)
             for mode in modes {
                 guard let id = modeIDByKey[mode.id], pairs[mode.id] != nil else { continue }
                 let paint = language.paint(for: asset, in: id)
-                var value = paintValue(paint, background: pairs[mode.id])
+                var value = paintValue(paint, background: pairs[mode.id], reference: cssReference)
                 if let target = asset.modeValues[mode.id]?.aliasTarget {
                     let trail = aliasTrail(startingAt: asset.id) { current in
-                        guard let found = assetByID[current], case .solid = found.value else { return nil }
+                        guard let found = assetByID[current],
+                              found.value.modeOverrideKind == asset.value.modeOverrideKind else { return nil }
                         return (found.name, found.modeValues[mode.id]?.aliasTarget)
                     }
                     value.alias = trail?.text
@@ -162,9 +167,15 @@ enum DesignLanguageGuideBuilder {
                     }
                 }
                 row.overrides[mode.id] = value
-                if paint != asset.value || asset.modeValues[mode.id] != nil {
+                // Linked stops already follow their tokens' mode values, so a mode
+                // where only linked colors change needs no line of its own.
+                let differs = paint.hasColorLinks ? value.text != base.text : paint != asset.value
+                if differs || asset.modeValues[mode.id] != nil {
                     if entry.cssModes[mode.id] == nil { entry.cssModes[mode.id] = value.text }
-                    if entry.dtcgModes[mode.id] == nil { entry.dtcgModes[mode.id] = paintToken(paint, notes: asset.notes, deprecated: asset.deprecated) }
+                    if entry.dtcgModes[mode.id] == nil {
+                        entry.dtcgModes[mode.id] = paintToken(paint, notes: asset.notes, deprecated: asset.deprecated,
+                                                              reference: jsonReference)
+                    }
                 }
             }
             entry.row = row
@@ -383,8 +394,9 @@ enum DesignLanguageGuideBuilder {
         }
     }
 
-    private static func paintValue(_ paint: Paint, background: RGBAColor?) -> DesignLanguageGuide.Value {
-        let css = DesignLanguageIO.css(for: paint)
+    private static func paintValue(_ paint: Paint, background: RGBAColor?,
+                                   reference: (UUID, RGBAColor) -> String? = { _, _ in nil }) -> DesignLanguageGuide.Value {
+        let css = DesignLanguageIO.css(for: paint, reference: reference)
         if case .solid(let color) = paint {
             return .init(text: css, swatch: css, contrast: background.map { contrast(color, over: $0) })
         }
@@ -468,11 +480,17 @@ enum DesignLanguageGuideBuilder {
         return token
     }
 
-    private static func paintToken(_ paint: Paint, notes: String, deprecated: String?) -> [String: Any]? {
+    /// - Parameter reference: a DTCG reference (`{color.brand}`) for a saved
+    ///   color that a gradient stop links to.
+    private static func paintToken(_ paint: Paint, notes: String, deprecated: String?,
+                                   reference: (UUID) -> String? = { _ in nil }) -> [String: Any]? {
         switch paint {
         case .solid(let color): return definition("color", colorTokenValue(color), notes: notes, deprecated: deprecated)
         case .gradient(let gradient):
-            let stops: [[String: Any]] = gradient.sortedStops.map { ["color": colorTokenValue($0.color), "position": $0.position] }
+            let stops: [[String: Any]] = gradient.sortedStops.map { stop in
+                let color: Any = stop.colorLink.flatMap(reference) ?? colorTokenValue(stop.color)
+                return ["color": color, "position": stop.position]
+            }
             var token = definition("gradient", stops, notes: notes, deprecated: deprecated)
             if let metadata = try? JSONEncoder().encode(gradient),
                let geometry = try? JSONSerialization.jsonObject(with: metadata) {

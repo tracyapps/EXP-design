@@ -114,11 +114,13 @@ struct DLTokenEditorTabs: View {
     @Binding var selection: DLTokenEditorTab
 
     var body: some View {
-        Picker("Editor section", selection: $selection) {
-            Text(valueLabel).tag(DLTokenEditorTab.value)
-            Text("Details").tag(DLTokenEditorTab.details)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        // EXP's own control, so it carries the interface accent like the rest of the app.
+        EXPSegmented(selection: $selection, segments: [
+            .init(value: DLTokenEditorTab.value, label: valueLabel),
+            .init(value: DLTokenEditorTab.details, label: "Details")
+        ])
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Editor section")
     }
 }
