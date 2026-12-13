@@ -1688,6 +1688,9 @@ struct Document: Codable, Sendable {
                 where key != TokenBindingKey.textStyle && node.appearanceBindingKeys.contains(key) {
                 _ = node.syncAppearanceBinding(key, id: id, language: designLanguage, modeID: modeID, previous: nil)
             }
+            node.updateOwnPaints { paint in
+                paint.hasColorLinks ? paint.resolvingColorLinks { designLanguage.linkedColor($0, in: modeID) } : paint
+            }
             if case .group(var children) = node.content {
                 for i in children.indices { apply(&children[i]) }
                 node.content = .group(children: children)
@@ -2754,6 +2757,43 @@ struct LayerPaintStyle: Sendable {
 }
 
 extension Node {
+    /// This node's own fill and stroke paints (not its children's).
+    var ownPaints: [Paint] {
+        switch content {
+        case .rectangle(let s): return [s.fill, s.stroke]
+        case .ellipse(let s): return [s.fill, s.stroke]
+        case .polygon(let s): return [s.fill, s.stroke]
+        case .path(let s): return [s.fill, s.stroke]
+        case .line(let s): return [s.stroke]
+        case .group: return [autoPadding?.fill, autoPadding?.stroke].compactMap { $0 }
+        case .text, .instance, .image: return []
+        }
+    }
+
+    /// Rewrite this node's own fill and stroke paints. True when one changed.
+    @discardableResult
+    mutating func updateOwnPaints(_ transform: (Paint) -> Paint) -> Bool {
+        var changed = false
+        func update(_ paint: inout Paint) {
+            let next = transform(paint)
+            if next != paint { paint = next; changed = true }
+        }
+        switch content {
+        case .rectangle(var s): update(&s.fill); update(&s.stroke); if changed { content = .rectangle(s) }
+        case .ellipse(var s): update(&s.fill); update(&s.stroke); if changed { content = .ellipse(s) }
+        case .polygon(var s): update(&s.fill); update(&s.stroke); if changed { content = .polygon(s) }
+        case .path(var s): update(&s.fill); update(&s.stroke); if changed { content = .path(s) }
+        case .line(var s): update(&s.stroke); if changed { content = .line(s) }
+        case .group:
+            guard var padding = autoPadding else { break }
+            if var fill = padding.fill { update(&fill); padding.fill = fill }
+            if var stroke = padding.stroke { update(&stroke); padding.stroke = stroke }
+            if changed { autoPadding = padding }
+        case .text, .instance, .image: break
+        }
+        return changed
+    }
+
     var layerPaintStyle: LayerPaintStyle? {
         switch content {
         case .rectangle(let shape):
@@ -6129,9 +6169,13 @@ enum DLTokenValue: Codable, Equatable, Sendable {
     case color(RGBAColor)
     case alias(UUID)
     case raw(String)
+    /// A non-solid swatch's per-mode paint (a gradient's Dark value). Solid
+    /// swatches keep using `.color` so their files stay unchanged. An older build
+    /// reads this as `.preserved` and draws the base gradient.
+    case paint(Paint)
     case preserved(DLJSON)
 
-    private enum Keys: String, CodingKey { case dimension, number, color, alias, raw }
+    private enum Keys: String, CodingKey { case dimension, number, color, alias, raw, paint }
 
     init(from decoder: Decoder) throws {
         if let c = try? decoder.container(keyedBy: Keys.self) {
@@ -6140,6 +6184,7 @@ enum DLTokenValue: Codable, Equatable, Sendable {
             if let color = try? c.decode(RGBAColor.self, forKey: .color) { self = .color(color); return }
             if let a = try? c.decode(UUID.self, forKey: .alias) { self = .alias(a); return }
             if let r = try? c.decode(String.self, forKey: .raw) { self = .raw(r); return }
+            if let p = try? c.decode(Paint.self, forKey: .paint) { self = .paint(p); return }
         }
         self = .preserved(try DLJSON(from: decoder))
     }
@@ -6155,6 +6200,8 @@ enum DLTokenValue: Codable, Equatable, Sendable {
             var c = encoder.container(keyedBy: Keys.self); try c.encode(id, forKey: .alias)
         case .raw(let s):
             var c = encoder.container(keyedBy: Keys.self); try c.encode(s, forKey: .raw)
+        case .paint(let p):
+            var c = encoder.container(keyedBy: Keys.self); try c.encode(p, forKey: .paint)
         case .preserved(let json):
             try json.encode(to: encoder)
         }
@@ -7054,24 +7101,75 @@ extension DesignLanguage {
         return set.resolvedActiveModeID
     }
 
-    /// Resolve a solid-color mode override and its local alias chain. Invalid
-    /// values, cycles and missing targets fall back to the original asset's base.
+    /// Resolve a mode override and its local alias chain. An override keeps the
+    /// swatch's kind (solid → solid, gradient → gradient); invalid values, other
+    /// kinds, cycles and missing targets fall back to the original asset's base.
     func paint(for asset: DesignAsset, in modeID: UUID?) -> Paint {
-        guard case .solid = asset.value, let key = modeID?.uuidString else { return asset.value }
+        let paint = overridePaint(for: asset, in: modeID)
+        guard paint.hasColorLinks else { return paint }
+        return paint.resolvingColorLinks { linkedColor($0, in: modeID) }
+    }
+
+    /// The color a stop/point link resolves to: a saved SOLID in that mode. Only
+    /// solids qualify, which also keeps resolution from recursing.
+    func linkedColor(_ id: UUID, in modeID: UUID?) -> RGBAColor? {
+        guard let target = asset(id), case .solid = target.value,
+              case .solid(let color) = overridePaint(for: target, in: modeID) else { return nil }
+        return color
+    }
+
+    private func overridePaint(for asset: DesignAsset, in modeID: UUID?) -> Paint {
+        guard let kind = asset.value.modeOverrideKind, let key = modeID?.uuidString else { return asset.value }
         var current = asset
         var visited = Set<UUID>()
         while visited.insert(current.id).inserted {
             switch current.modeValues[key] {
             case nil: return current.value
-            case .color(let color): return .solid(color)
+            case .color(let color) where kind == .solid: return .solid(color)
+            case .paint(let paint) where paint.modeOverrideKind == kind: return paint
             case .alias(let id):
-                guard let target = self.asset(id),
-                      case .solid = target.value else { return asset.value }
+                guard let target = self.asset(id), target.value.modeOverrideKind == kind else { return asset.value }
                 current = target
             default: return asset.value
             }
         }
         return asset.value
+    }
+
+    /// The stored form of a mode override for a swatch of this kind.
+    static func modeValue(_ paint: Paint) -> DLTokenValue {
+        if case .solid(let color) = paint { return .color(color) }
+        return .paint(paint)
+    }
+
+    /// Keep saved gradients' stored stop colors equal to their linked solids:
+    /// base values at the base, each mode value in its own mode.
+    mutating func refreshColorLinks() -> Bool {
+        let language = self
+        var changed = false
+        for i in assets.indices {
+            if assets[i].value.hasColorLinks {
+                let next = assets[i].value.resolvingColorLinks { language.linkedColor($0, in: nil) }
+                if next != assets[i].value { assets[i].value = next; changed = true }
+            }
+            for (key, value) in assets[i].modeValues {
+                guard case .paint(let paint) = value, paint.hasColorLinks else { continue }
+                let modeID = UUID(uuidString: key)
+                let next = paint.resolvingColorLinks { language.linkedColor($0, in: modeID) }
+                if next != paint { assets[i].modeValues[key] = .paint(next); changed = true }
+            }
+        }
+        return changed
+    }
+
+    /// Drop stop/point links to deleted swatches from saved gradients.
+    mutating func removeColorLinks(to ids: Set<UUID>) {
+        for i in assets.indices {
+            assets[i].value = assets[i].value.removingColorLinks(to: ids)
+            for (key, value) in assets[i].modeValues {
+                if case .paint(let paint) = value { assets[i].modeValues[key] = .paint(paint.removingColorLinks(to: ids)) }
+            }
+        }
     }
 
     /// Solid swatches available for copying into another color field.
@@ -7129,7 +7227,7 @@ extension DesignLanguage {
             return CGFloat(d.value * scale)
         case .raw(let css):
             return DLLength.points(css, context: context, remBase: settings.remBase)
-        case .alias, .color, .preserved:
+        case .alias, .color, .paint, .preserved:
             return nil
         }
     }
@@ -7327,6 +7425,7 @@ extension Document {
     }
 
     private mutating func syncTokenBindings(before: BoundFieldValues?) -> Bool {
+        let refreshedLanguage = designLanguage.refreshColorLinks()
         let language = designLanguage
         func resolver(_ context: DLResolveContext) -> (UUID) -> NumericTokenValue? {
             var cache: [UUID: NumericTokenValue?] = [:]
@@ -7339,7 +7438,7 @@ extension Document {
         }
         let documentResolver = resolver(DLResolveContext(modeIDs: language.activeModeIDs))
         let documentModeID = language.colorMode()?.id
-        var changed = false
+        var changed = refreshedLanguage
         for pi in patterns.indices {
             var children = patterns[pi].children
             var touched = false
@@ -7378,6 +7477,11 @@ extension Document {
                     modeIDs: language.activeModeIDs(overrides: board.modeOverrides, pageOverrides: page.modeOverrides),
                     viewport: board.frame.size))
                 boards[board.id] = (resolve, language.colorMode(for: board, on: page)?.id)
+            }
+            for ai in page.artboards.indices where page.artboards[ai].background.hasColorLinks {
+                let modeID = boards[page.artboards[ai].id]?.modeID
+                let next = page.artboards[ai].background.resolvingColorLinks { language.linkedColor($0, in: modeID) }
+                if next != page.artboards[ai].background { pages[pi].artboards[ai].background = next; changed = true }
             }
             var nodes = pages[pi].nodes
             var touched = false
@@ -7444,6 +7548,9 @@ extension Document {
                 }
             }
         }
+        if node.updateOwnPaints({ paint in
+            paint.hasColorLinks ? paint.resolvingColorLinks { language.linkedColor($0, in: modeID) } : paint
+        }) { changed = true }
         if case .group(var children) = node.content {
             var inner = false
             for ci in children.indices where applyTokenBindings(to: &children[ci], resolve: resolve, language: language, modeID: modeID, before: before) {
@@ -7561,12 +7668,13 @@ extension Document {
             for i in designLanguage.assets.indices where designLanguage.assets[i].id != id {
                 let other = language.assets[i]
                 for (mode, value) in other.modeValues where value == .alias(id) {
-                    if let modeID = UUID(uuidString: mode), case .solid(let color) = language.paint(for: other, in: modeID) {
-                        designLanguage.assets[i].modeValues[mode] = .color(color)
+                    if let modeID = UUID(uuidString: mode), other.value.modeOverrideKind != nil {
+                        designLanguage.assets[i].modeValues[mode] = DesignLanguage.modeValue(language.paint(for: other, in: modeID))
                     }
                 }
             }
             designLanguage.remove(id)
+            designLanguage.removeColorLinks(to: [id])
         }
         removeBindingReferences(to: [id])
     }
@@ -7582,6 +7690,8 @@ extension Document {
                     removed += bindings.count - kept.count
                     nodes[i].tokenBindings = kept.isEmpty ? nil : kept
                 }
+                removed += nodes[i].ownPaints.reduce(0) { $0 + $1.colorLinkIDs.intersection(ids).count }
+                nodes[i].updateOwnPaints { $0.removingColorLinks(to: ids) }
                 if case .group(var children) = nodes[i].content {
                     let inner = strip(&children)
                     if inner > 0 { nodes[i].content = .group(children: children); removed += inner }
@@ -7590,6 +7700,11 @@ extension Document {
             return removed
         }
         var removed = 0
+        for pi in pages.indices {
+            for ai in pages[pi].artboards.indices where pages[pi].artboards[ai].background.hasColorLinks {
+                pages[pi].artboards[ai].background = pages[pi].artboards[ai].background.removingColorLinks(to: ids)
+            }
+        }
         for pi in pages.indices { removed += strip(&pages[pi].nodes) }
         for si in sources.indices { removed += strip(&sources[si].children) }
         for pi in patterns.indices { removed += strip(&patterns[pi].children) }
@@ -7625,7 +7740,7 @@ extension DLTokenValue {
         case .dimension(let d): return plain(d.value) + d.unit
         case .number(let n): return plain(n)
         case .raw(let css): return css
-        case .alias, .color, .preserved: return ""
+        case .alias, .color, .paint, .preserved: return ""
         }
     }
 }
@@ -7640,8 +7755,16 @@ extension Document {
                 if let bindings = node.tokenBindings {
                     for id in bindings.values { counts[id, default: 0] += 1 }
                 }
+                for paint in node.ownPaints { for id in paint.colorLinkIDs { counts[id, default: 0] += 1 } }
                 if case .group(let children) = node.content { visit(children) }
             }
+        }
+        for page in pages {
+            for board in page.artboards { for id in board.background.colorLinkIDs { counts[id, default: 0] += 1 } }
+        }
+        for asset in designLanguage.assets {
+            let paints = [asset.value] + asset.modeValues.values.compactMap { if case .paint(let p) = $0 { return p }; return nil }
+            for id in Set(paints.flatMap(\.colorLinkIDs)) { counts[id, default: 0] += 1 }
         }
         for page in pages { visit(page.nodes) }
         for source in sources { visit(source.children) }
@@ -7757,10 +7880,11 @@ private extension Paint {
     func isExactStyleMatch(for other: Paint) -> Bool {
         switch (self, other) {
         case (.gradient(var a), .gradient(let b)) where a.stops.count == b.stops.count:
-            for i in a.stops.indices { a.stops[i].id = b.stops[i].id }
+            for i in a.stops.indices { a.stops[i].id = b.stops[i].id; a.stops[i].colorLink = b.stops[i].colorLink }
             return a == b
         case (.mesh(var a), .mesh(let b)) where a.points.count == b.points.count:
-            for i in a.points.indices { a.points[i].id = b.points[i].id }
+            for i in a.points.indices { a.points[i].id = b.points[i].id; a.points[i].colorLink = b.points[i].colorLink }
+            a.baseLink = b.baseLink
             return a == b
         default: return self == other
         }

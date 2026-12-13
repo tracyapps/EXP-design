@@ -439,6 +439,204 @@ private enum DesignTokensCheck {
             require(language.savedColorChoices(in: dark).count == 3, "mode-default editor can use the entire solid palette")
         }
 
+        check("gradient stops and mesh colors link to saved solids") {
+            var doc = Document()
+            doc.designLanguage.enableColorModes()
+            let set = doc.designLanguage.colorModeSet!
+            let light = set.modes[0].id, dark = set.modes[1].id
+            let violet = RGBAColor(r: 0.29, g: 0.02, b: 0.45), neon = RGBAColor(r: 0.68, g: 0.13, b: 0.99)
+            var purple = DesignAsset(name: "Purple", value: .solid(violet))
+            purple.modeValues[dark.uuidString] = .color(neon)
+            let teal = DesignAsset(name: "Teal", value: .solid(RGBAColor(r: 0, g: 0.5, b: 0.5)))
+            var ramp = GradientFill()
+            ramp.stops[0].colorLink = purple.id
+            var hero = DesignAsset(name: "Hero", value: .gradient(ramp))
+            var night = GradientFill()
+            night.stops[1].colorLink = teal.id
+            hero.modeValues[dark.uuidString] = .paint(.gradient(night))
+            var mesh = MeshFill.seeded(base: .white)
+            mesh.baseLink = teal.id
+            mesh.points[0].colorLink = purple.id
+            let glow = DesignAsset(name: "Glow", value: .mesh(mesh))
+            doc.designLanguage.assets = [purple, teal, hero, glow]
+
+            let lang = try roundTrip(doc).designLanguage
+            require(lang.asset(hero.id)?.value.gradientValue?.stops[0].colorLink == purple.id, "stop link persists")
+            require(lang.paint(for: hero, in: light).gradientValue?.stops[0].color == violet, "Light stop resolves")
+            require(lang.paint(for: hero, in: nil).gradientValue?.stops[0].color == violet, "base stop resolves")
+            require(lang.paint(for: hero, in: dark).gradientValue?.stops[1].color == teal.value.representativeColor,
+                    "the Dark override's own links resolve in Dark")
+            let dm = lang.paint(for: glow, in: dark).meshValue
+            require(dm?.points[0].color == neon && dm?.base == teal.value.representativeColor, "mesh point and base resolve")
+            var old = GradientFill(); old.stops[0].color = .black
+            let plain = try JSONDecoder().decode(GradientFill.self, from: JSONEncoder().encode(old))
+            require(plain == old && plain.stops.allSatisfy { $0.colorLink == nil }, "files without links reopen identical")
+
+            // A layer gradient follows its artboard mode and swatch edits.
+            let board = Artboard(name: "Site", frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+            var layer = leaf("Banner")
+            layer.artboardID = board.id
+            var fill = GradientFill()
+            fill.stops[1].colorLink = purple.id
+            layer.content = .rectangle(RectangleShape(fill: .gradient(fill)))
+            var page = Document(artboards: [board], nodes: [layer])
+            page.designLanguage = doc.designLanguage
+            page.designLanguage.selectDocumentColorMode(light)
+            page.applyTokenBindings()
+            func stop(_ d: Document) -> GradientStop? {
+                if case .rectangle(let r) = d.pages[0].nodes[0].content { return r.fill.gradientValue?.sortedStops.last }
+                return nil
+            }
+            require(stop(page)?.color == violet, "layer stop takes the Light value")
+            var before = page
+            require(page.selectArtboardColorMode(dark, for: [board.id], on: page.pages[0].id), "switch board")
+            page.reconcileTokenBindings(after: before)
+            require(stop(page)?.color == neon && stop(page)?.colorLink == purple.id, "layer stop follows Dark and stays linked")
+            before = page
+            let brighter = RGBAColor(r: 0.9, g: 0.4, b: 1)
+            page.designLanguage.assets[0].modeValues[dark.uuidString] = .color(brighter)
+            page.reconcileTokenBindings(after: before)
+            require(stop(page)?.color == brighter, "editing the swatch updates linked stops")
+            before = page
+            if case .rectangle(var r) = page.pages[0].nodes[0].content, var g = r.fill.gradientValue {
+                let i = g.stops.firstIndex { $0.colorLink == purple.id }!
+                g.stops[i].position = 0.6
+                r.fill = .gradient(g)
+                page.pages[0].nodes[0].content = .rectangle(r)
+            }
+            page.reconcileTokenBindings(after: before)
+            require(stop(page)?.colorLink == purple.id && stop(page)?.position == 0.6, "moving a stop keeps its link")
+            require(page.tokenUseCounts()[purple.id, default: 0] >= 1, "stop links count as uses")
+
+            var retyped = page
+            retyped.designLanguage.assets[0].value = .gradient(GradientFill())
+            retyped.designLanguage.assets[0].modeValues = [:]
+            let kept = stop(retyped)?.color
+            retyped.reconcileTokenBindings(after: page)
+            require(stop(retyped)?.color == kept, "a link to a non-solid swatch keeps the last color")
+
+            let start = DesignLanguageCode.Content(page.designLanguage)
+            let json = try DesignLanguageCode.encode(start)
+            let reviewedLinks = try DesignLanguageCode.preview(json, from: start, in: page)
+            require(reviewedLinks.changes.isEmpty, "the code view round-trips stop links")
+            let link = "\"colorLink\" : \"\(purple.id.uuidString)\""
+            require(json.contains(link), "stop links appear in the code view")
+            let broken = json.replacingOccurrences(of: link, with: "\"colorLink\" : \"\(hero.id.uuidString)\"")
+            do {
+                _ = try DesignLanguageCode.preview(broken, from: start, in: page)
+                fail("a link to a gradient swatch was accepted")
+            } catch {
+                require(error.localizedDescription.contains("links a gradient color to a missing or non-solid swatch"),
+                        error.localizedDescription)
+            }
+
+            var sunsetRamp = GradientFill()
+            sunsetRamp.stops[1].colorLink = purple.id
+            var withSunset = page
+            withSunset.designLanguage.add(DesignAsset(name: "Sunset", value: .gradient(sunsetRamp)))
+            withSunset.applyTokenBindings()
+            let guide = try DesignLanguageGuideBuilder.build(document: withSunset, title: "Links")
+            let tokensCSS = guide.files["tokens.css"] ?? ""
+            require(tokensCSS.contains("var(--purple) 0%"), "tokens.css references the linked color")
+            require(tokensCSS.components(separatedBy: "--sunset:").count == 2,
+                    "a gradient whose only mode change is a linked color needs no mode line")
+            require((guide.files["tokens.json"] ?? "").contains("\"{color.purple}\""), "DTCG stop references the color token")
+            let bundle = SemanticHTMLExporter(document: page).makeBundle().artifacts
+                .map { String(decoding: $0.data, as: UTF8.self) }.joined()
+            require(bundle.contains("var(--exp-linked-purple, rgb("), "handoff CSS keeps the stop's token")
+
+            var trimmed = page
+            trimmed.removeAppearanceAsset(purple.id, typeStyle: false)
+            require(stop(trimmed)?.colorLink == nil && stop(trimmed)?.color == brighter, "deleting a swatch keeps color, clears link")
+            require(trimmed.designLanguage.asset(hero.id)?.value.gradientValue?.stops[0].colorLink == nil,
+                    "saved gradients drop links to the deleted swatch")
+        }
+
+        check("only a real color change unlinks a stop, point or mesh base") {
+            let swatch = UUID()
+            let blue = RGBAColor(r: 0.07, g: 0.33, b: 0.54)
+            var g = GradientFill()
+            g.stops[0].colorLink = swatch
+            g.stops[0].color = blue
+            g.setColor(blue, ofStopAt: 0)
+            require(g.stops[0].colorLink == swatch, "writing the same color keeps the stop's link")
+            g.setColor(.white, ofStopAt: 0)
+            require(g.stops[0].colorLink == nil && g.stops[0].color == .white, "a new color replaces the link")
+            var m = MeshFill.seeded(base: blue)
+            m.baseLink = swatch
+            m.points[0].colorLink = swatch
+            let pointColor = m.points[0].color
+            m.setBase(blue)
+            m.setColor(pointColor, ofPoint: m.points[0].id)
+            require(m.baseLink == swatch && m.points[0].colorLink == swatch, "unchanged mesh colors keep links")
+            m.setBase(.black)
+            m.setColor(.black, ofPoint: m.points[0].id)
+            require(m.baseLink == nil && m.points[0].colorLink == nil, "changed mesh colors unlink")
+        }
+
+        check("gradient swatches take per-mode overrides and aliases like solids") {
+            var language = DesignLanguage()
+            language.enableColorModes()
+            let set = language.colorModeSet!
+            let light = set.modes[0].id, dark = set.modes[1].id
+            let day = GradientFill()
+            var night = GradientFill()
+            night.stops = [GradientStop(color: .black, position: 0),
+                           GradientStop(color: RGBAColor(r: 0.4, g: 0, b: 0.6), position: 1)]
+            var hero = DesignAsset(name: "Hero", value: .gradient(day))
+            hero.modeValues[dark.uuidString] = .paint(.gradient(night))
+            var echo = DesignAsset(name: "Echo", value: .gradient(day))
+            echo.modeValues[dark.uuidString] = .alias(hero.id)
+            var wrongKind = DesignAsset(name: "Wrong kind", value: .gradient(day))
+            wrongKind.modeValues[dark.uuidString] = .color(.white)
+            var solid = DesignAsset(name: "Solid", value: .white)
+            solid.modeValues[dark.uuidString] = .alias(hero.id)
+            language.assets = [hero, echo, wrongKind, solid]
+
+            var saved = Document()
+            saved.designLanguage = language
+            let reopened = try roundTrip(saved).designLanguage
+            require(reopened.asset(hero.id)?.modeValues == hero.modeValues, "gradient override persists")
+            require(reopened.paint(for: hero, in: dark) == .gradient(night), "override resolves")
+            require(reopened.paint(for: hero, in: light) == .gradient(day), "sparse mode uses base")
+            require(reopened.paint(for: echo, in: dark) == .gradient(night), "gradient alias resolves")
+            require(reopened.paint(for: wrongKind, in: dark) == .gradient(day), "a solid value cannot replace a gradient")
+            require(reopened.paint(for: solid, in: dark) == .white, "a solid cannot alias a gradient")
+            require(reopened.savedColorChoices(in: dark).allSatisfy { $0.asset.id == solid.id },
+                    "gradients stay out of the saved color menu")
+
+            language.assets = [hero, echo]
+            let board = Artboard(name: "Site", frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+            var shape = leaf("Hero")
+            shape.artboardID = board.id
+            shape.setTokenBinding(TokenBindingKey.fill, to: hero.id)
+            var doc = Document(artboards: [board], nodes: [shape])
+            doc.designLanguage = language
+            doc.designLanguage.selectDocumentColorMode(light)
+            doc.applyTokenBindings()
+            require(doc.pages[0].nodes[0].layerPaintStyle?.fill == .gradient(day), "Light shows the base gradient")
+            let before = doc
+            require(doc.selectArtboardColorMode(dark, for: [board.id], on: doc.pages[0].id), "switch the artboard")
+            require(doc.reconcileTokenBindings(after: before), "the linked gradient reflows")
+            require(doc.pages[0].nodes[0].layerPaintStyle?.fill == .gradient(night), "Dark shows the override")
+            require(doc.pages[0].nodes[0].boundTokenID(TokenBindingKey.fill) == hero.id, "the link survives the switch")
+
+            let start = DesignLanguageCode.Content(doc.designLanguage)
+            let json = try DesignLanguageCode.encode(start)
+            let reviewed = try DesignLanguageCode.preview(json, from: start, in: doc)
+            require(reviewed.changes.isEmpty,
+                    "the code view round-trips gradient overrides")
+            let guide = try DesignLanguageGuideBuilder.build(document: doc, title: "Gradients")
+            let css = guide.files["tokens.css"] ?? ""
+            require(css.contains(DesignLanguageIO.css(for: .gradient(night))), "mode CSS carries the Dark gradient")
+            require(css.contains("--echo: var(--hero)"), "mode CSS keeps the gradient alias")
+
+            var trimmed = doc
+            trimmed.removeAppearanceAsset(hero.id, typeStyle: false)
+            require(trimmed.designLanguage.asset(echo.id)?.modeValues[dark.uuidString] == .paint(.gradient(night)),
+                    "deleting an alias target keeps the resolved gradient")
+        }
+
         check("mode defaults follow document and artboard choices without overwriting custom paint") {
             let frame = CGRect(x: 0, y: 0, width: 500, height: 500)
             let automatic = Artboard(name: "Automatic", frame: frame)

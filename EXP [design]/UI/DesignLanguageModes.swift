@@ -84,6 +84,7 @@ struct DLColorModePicker: View {
     var page: CanvasPage?
     var inArtboardHeader = false
     let edit: (DLColorModeEdit) -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         if let set = language.colorModeSet, let mode = language.colorMode(for: artboard, on: page) {
@@ -108,16 +109,24 @@ struct DLColorModePicker: View {
             }
 
             if inArtboardHeader, let pageMode {
+                // A faint fill and outline in the wall's label color show where the
+                // control's click area ends; an override keeps the accent outline.
+                let ink = pageMode.canvasWallLabelColor.swiftUI
+                let strong = contrast == .increased
                 DLArtboardModePopUp(title: mode.name, label: label, value: value,
                                     foreground: pageMode.canvasWallLabelColor, inherit: inherit,
                                     options: options, edit: edit)
                     .frame(height: 20)
+                    .background {
+                        RoundedRectangle(cornerRadius: 5).fill(ink.opacity(strong ? 0.16 : 0.08))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     .overlay {
-                        if hasOverride {
-                            RoundedRectangle(cornerRadius: 5).strokeBorder(EXPColor.accent)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+                        RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(hasOverride ? EXPColor.accent : ink.opacity(strong ? 0.6 : 0.28))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
             } else {
                 Menu {
@@ -277,14 +286,29 @@ struct DLPageColorModeControl: View {
 }
 
 enum DLArtboardModeHeader {
-    static let width: CGFloat = 78
+    /// Room for the arrow and the bezel's inner padding around the mode name.
+    private static let chrome: CGFloat = 26
+
+    /// Fit the mode name ("Dark", "High Contrast") rather than a fixed width,
+    /// so a zoomed-out board's header isn't mostly empty control.
+    static func width(for title: String) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let text = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        return min(120, max(44, text + chrome))
+    }
+
+    static func width(_ board: Artboard, language: DesignLanguage, page: CanvasPage?) -> CGFloat {
+        width(for: language.colorMode(for: board, on: page)?.name ?? "")
+    }
 
     static func showsPicker(_ board: Artboard, enabled: Bool, zoom: CGFloat, selected: Bool) -> Bool {
         enabled && (selected || board.frame.width * zoom >= 120)
     }
 
-    static func nameInset(_ board: Artboard, enabled: Bool, zoom: CGFloat, selected: Bool) -> CGFloat {
-        showsPicker(board, enabled: enabled, zoom: zoom, selected: selected) ? width + 5 : 0
+    static func nameInset(_ board: Artboard, language: DesignLanguage, page: CanvasPage?,
+                          zoom: CGFloat, selected: Bool) -> CGFloat {
+        showsPicker(board, enabled: language.colorMode() != nil, zoom: zoom, selected: selected)
+            ? width(board, language: language, page: page) + 6 : 0
     }
 }
 
@@ -432,7 +456,8 @@ private struct ModeDefaultColorEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(field.title).font(.headline)
-            DLSavedColorMenu(language: language, modeID: field.mode.id) { color in
+            DLSavedColorMenu(language: language, modeID: field.mode.id, current: draft,
+                             opaque: field.role == .background) { color in
                 draft = color
                 if field.role == .background { draft.a = 1 }
             }

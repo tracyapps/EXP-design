@@ -53,7 +53,14 @@ struct MeshPaintControls: View {
     var body: some View {
         VStack(alignment: .leading,spacing: 8) {
             PaintSwatch(paint: .mesh(mesh)).frame(height: 70)
-            ColorWell(label: "Base",color: $mesh.base,supportsOpacity: supportsOpacity,onEditingChanged: gesture,showsDesignLanguageLink: showsDesignLanguageLink)
+            HStack(spacing: 8) {
+                // A real color change replaces the link; an unchanged write keeps it.
+                ColorWell(label: "Base",color: Binding(get: { mesh.base },set: { mesh.setBase($0) }),
+                          supportsOpacity: supportsOpacity,onEditingChanged: gesture,showsDesignLanguageLink: showsDesignLanguageLink)
+                ColorLinkMenu(label: "Base",linkedID: mesh.baseLink,
+                              link: { id,color in mesh.baseLink = id; mesh.base = color },
+                              unlink: { mesh.baseLink = nil })
+            }
             HStack {
                 Text("Color points").font(.caption)
                 Spacer()
@@ -80,9 +87,21 @@ struct MeshPaintControls: View {
                 }
             }
             if let id = selection, let i = mesh.points.firstIndex(where: { $0.id == id }) {
-                ColorWell(label: "Point",color: Binding(get: { mesh.points.first { $0.id == id }?.color ?? .white },set: { c in
-                    if let index = mesh.points.firstIndex(where: { $0.id == id }) { mesh.points[index].color = c }
-                }),onEditingChanged: gesture,showsDesignLanguageLink: showsDesignLanguageLink)
+                HStack(spacing: 8) {
+                    ColorWell(label: "Point",color: Binding(get: { mesh.points.first { $0.id == id }?.color ?? .white },set: { c in
+                        mesh.setColor(c, ofPoint: id)
+                    }),onEditingChanged: gesture,showsDesignLanguageLink: showsDesignLanguageLink)
+                    ColorLinkMenu(label: "Point \(i+1)",linkedID: mesh.points[i].colorLink,
+                                  link: { linkID,color in
+                                      guard let index = mesh.points.firstIndex(where: { $0.id == id }) else { return }
+                                      mesh.points[index].colorLink = linkID
+                                      mesh.points[index].color = color
+                                  },
+                                  unlink: {
+                                      guard let index = mesh.points.firstIndex(where: { $0.id == id }) else { return }
+                                      mesh.points[index].colorLink = nil
+                                  })
+                }
                 field("X",coordinate(id,x: true),suffix: "%")
                 field("Y",coordinate(id,x: false),suffix: "%")
                 field("Radius X",radius(id,y: false),suffix: "%")

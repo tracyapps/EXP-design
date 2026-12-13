@@ -155,7 +155,10 @@ struct DesignLanguagePanel: View {
         }
         .sheet(isPresented: $showingGenerate) { generateSheet }
         .sheet(item: $editingColor) { asset in
-            DLSavedColorEditor(document: document, asset: asset, undoManager: undoManager)
+            // Open on the mode these swatches are showing (the page's), not the
+            // document's — otherwise a Dark-looking swatch is edited in Light.
+            DLSavedColorEditor(document: document, asset: asset, undoManager: undoManager,
+                               startingIn: paletteMode.map { .override($0.id) } ?? .document)
         }
         .sheet(item: $editingTypeStyle) { style in
             DLTypeStyleEditor(document: document, style: style, undoManager: undoManager)

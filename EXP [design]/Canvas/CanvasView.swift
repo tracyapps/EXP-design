@@ -3870,7 +3870,8 @@ final class CanvasNSView: NSView {
         guard let m = pendingGradientMenu, let stopID = m.stopID,
               let stop = gradientStop(nodeID: m.nodeID, stopID: stopID) else { return }
         app?.copiedGradientStop = CopiedGradientStop(color: stop.color,
-                                                     position: Double(stop.position))
+                                                     position: Double(stop.position),
+                                                     colorLink: stop.colorLink)
     }
 
     /// Add a stop where the menu was opened — the right-click equivalent of clicking
@@ -3898,9 +3899,11 @@ final class CanvasNSView: NSView {
         gestureUndoName = "Paste Gradient Stop"
         if let i = g.stops.firstIndex(where: { abs(Double($0.position) - t) < 0.005 }) {
             g.stops[i].color = copied.color
+            g.stops[i].colorLink = copied.colorLink
             app?.selectedGradientStopID = g.stops[i].id
         } else {
-            let stop = GradientStop(color: copied.color, position: CGFloat(t))
+            var stop = GradientStop(color: copied.color, position: CGFloat(t))
+            stop.colorLink = copied.colorLink
             g.stops.append(stop)
             app?.selectedGradientStopID = stop.id
         }
@@ -8278,8 +8281,10 @@ final class CanvasNSView: NSView {
     }
 
     private func artboardNameInset(_ board: Artboard) -> CGFloat {
-        DLArtboardModeHeader.nameInset(board, enabled: document?.model.designLanguage.colorMode() != nil,
-                                      zoom: app?.zoom ?? 1, selected: app?.selectedArtboardIDs.contains(board.id) == true)
+        guard let model = document?.model else { return 0 }
+        return DLArtboardModeHeader.nameInset(board, language: model.designLanguage,
+                                              page: model.page(for: app?.activeCanvasPageID),
+                                              zoom: app?.zoom ?? 1, selected: app?.selectedArtboardIDs.contains(board.id) == true)
     }
 
     private func drawLabel(_ text: String, above rect: CGRect, inset: CGFloat) {

@@ -331,7 +331,7 @@ private struct DesignLanguageEditor: View {
         let value = row.modes[mode.id] ?? DLPaletteModeValue(paint: asset.value, text: row.base)
         let inherited = asset.modeValues[mode.id.uuidString] == nil
         let edit: (() -> Void)?
-        if case .solid = asset.value, !row.isReadOnly {
+        if asset.value.modeOverrideKind != nil, !row.isReadOnly {
             edit = { editingColor = PaintEdit(asset: asset, selection: .override(mode.id)) }
         } else { edit = nil }
         return DLModePaintCell(modeName: mode.name, assetName: asset.name,

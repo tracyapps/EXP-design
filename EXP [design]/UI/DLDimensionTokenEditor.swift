@@ -101,7 +101,7 @@ extension DLTokenValue {
     var isEditableLength: Bool {
         switch self {
         case .dimension, .number, .raw: true
-        case .alias, .color, .preserved: false
+        case .alias, .color, .paint, .preserved: false
         }
     }
 }

@@ -282,9 +282,8 @@ enum DesignLanguageCode {
         }
 
         let patternIDs = Set(document.patterns.map(\.id))
-        let solids = Dictionary(content.assets.compactMap { asset -> (UUID, DesignAsset)? in
-            if case .solid = asset.value { return (asset.id, asset) }
-            return nil
+        let modal = Dictionary(content.assets.compactMap { asset -> (UUID, DesignAsset)? in
+            asset.value.modeOverrideKind == nil ? nil : (asset.id, asset)
         }, uniquingKeysWith: { first, _ in first })
         for asset in content.assets {
             let name = swatchName(asset)
@@ -300,18 +299,40 @@ enum DesignLanguageCode {
                !gradient.stops.allSatisfy({ validColor($0.color) && (0...1).contains($0.position) }) {
                 issues.append("“\(name)” needs gradient colors and stop positions between 0 and 1.")
             }
+            // Gradient stops, mesh points and the mesh base may link to saved solids only.
+            let linkedPaints = [asset.value] + asset.modeValues.values.compactMap { value -> Paint? in
+                if case .paint(let paint) = value { return paint }
+                return nil
+            }
+            if linkedPaints.flatMap(\.colorLinkIDs).contains(where: { id in
+                content.assets.first { $0.id == id }?.value.modeOverrideKind != .solid
+            }) {
+                issues.append("“\(name)” links a gradient color to a missing or non-solid swatch.")
+            }
+            // A mode value keeps the swatch's kind: solids take colors, gradients
+            // take gradients, and aliases point at a swatch of the same kind.
+            let kind = asset.value.modeOverrideKind
             for (mode, value) in asset.modeValues.sorted(by: { $0.key < $1.key }) {
                 switch value {
                 case .color(let color) where validColor(color):
-                    if solids[asset.id] == nil { issues.append("“\(name)” has a mode override on a non-solid swatch.") }
+                    if kind != .solid { issues.append("“\(name)” has a solid mode override on a non-solid swatch.") }
+                case .paint(let paint):
+                    if kind != .gradient || paint.modeOverrideKind != .gradient {
+                        issues.append("“\(name)” needs a gradient or swatch alias in mode \(mode).")
+                    } else if let gradient = paint.gradientValue,
+                              !gradient.stops.allSatisfy({ validColor($0.color) && (0...1).contains($0.position) }) {
+                        issues.append("“\(name)” needs gradient colors and stop positions between 0 and 1 in mode \(mode).")
+                    }
                 case .alias:
-                    if solids[asset.id] == nil || !validAlias(start: asset.id, value: { solids[$0]?.modeValues[mode] }, exists: {
-                        solids[$0] != nil
+                    if kind == nil || !validAlias(start: asset.id, value: { modal[$0]?.modeValues[mode] }, exists: {
+                        modal[$0]?.value.modeOverrideKind == kind
                     }) {
                         issues.append("“\(name)” has a missing or circular swatch alias in mode \(mode).")
                     }
                 default:
-                    issues.append("“\(name)” needs a solid color or swatch alias in mode \(mode).")
+                    issues.append(kind == .gradient
+                        ? "“\(name)” needs a gradient or swatch alias in mode \(mode)."
+                        : "“\(name)” needs a solid color or swatch alias in mode \(mode).")
                 }
             }
         }

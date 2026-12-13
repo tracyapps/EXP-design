@@ -260,7 +260,16 @@ struct PaintEditor: View {
     var selectedGradientStopID: Binding<UUID?>? = nil
     var showsDesignLanguageLink = true
     var editsDraft = false
+    /// Offer only Linear, Radial and Mesh — for a gradient swatch's mode values,
+    /// which must stay gradients so every mode can switch.
+    var gradientsOnly = false
+    /// Stretch to the container instead of sizing to the type control (dialogs).
+    var fillsWidth = false
+    /// Show the type as "Linear · Change type…" until asked (saved-swatch editor,
+    /// where changing a swatch's whole kind is rare). The Inspector shows it inline.
+    var collapsesKind = false
 
+    @State private var showingKinds = false
     @State private var localSelectedStopID: UUID?
     @Environment(\.paintEditSession) private var inheritedPaintSession
     private var paintSession: PaintEditSession {
@@ -281,7 +290,11 @@ struct PaintEditor: View {
         var title: String { switch self { case .solid: "Solid"; case .linear: "Linear"; case .radial: "Radial"; case .mesh: "Mesh"; case .pattern: "Pattern" } }
         var icon: String { switch self { case .solid: "square.fill"; case .linear: "rectangle.lefthalf.inset.filled"; case .radial: "circle.dotted.circle.fill"; case .mesh: "circle.hexagongrid.fill"; case .pattern: "square.grid.3x3.fill" } }
     }
-    private var modes: [Mode] { Mode.allCases.filter { $0 != .mesh || supportsMesh || paint.isMesh } }
+    private var modes: [Mode] {
+        Mode.allCases.filter {
+            ($0 != .mesh || supportsMesh || paint.isMesh) && (!gradientsOnly || ($0 != .solid && $0 != .pattern))
+        }
+    }
     private var showModeText: Bool { EXPInterfaceAccessibility.shared.showToolbarLabels }
     private var editorWidth: CGFloat {
         let font = NSFont.systemFont(ofSize: EXPType.small)
@@ -303,11 +316,33 @@ struct PaintEditor: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            EXPSegmented(selection: modeBinding,segments: modes.map {
-                .init(value: $0,label: showModeText ? $0.title : nil,icon: $0.icon,
-                      accessibilityLabel: "\($0.title) fill",help: "\($0.title) fill")
-            },equalWidth: true)
-            .padding(.horizontal, 4)
+            if collapsesKind && !showingKinds && !choosingPattern {
+                HStack(spacing: 6) {
+                    Label(mode.title, systemImage: mode.icon)
+                        .font(.callout)
+                        .foregroundStyle(EXPColor.textSecondary)
+                        .accessibilityLabel("\(mode.title) fill")
+                    Button("Change type…") { showingKinds = true }
+                        .buttonStyle(.borderless)
+                        .font(.callout)
+                        .accessibilityLabel("Change fill type")
+                    Spacer(minLength: 0)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    EXPSegmented(selection: modeBinding,segments: modes.map {
+                        .init(value: $0,label: showModeText ? $0.title : nil,icon: $0.icon,
+                              accessibilityLabel: "\($0.title) fill",help: "\($0.title) fill")
+                    },equalWidth: true)
+                    if collapsesKind {
+                        Button("Done") { showingKinds = false }
+                            .buttonStyle(.borderless)
+                            .font(.callout)
+                            .accessibilityLabel("Done changing fill type")
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
 
             switch mode {
             case .solid:
@@ -320,7 +355,8 @@ struct PaintEditor: View {
                 patternEditor
             }
         }
-        .frame(width: editorWidth)
+        .frame(width: fillsWidth ? nil : editorWidth)
+        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
         .onDisappear { paintSession.gesture(false) }
         .onAppear { validateSelectedStop() }
         .onChange(of: paint) { _, _ in validateSelectedStop() }
@@ -337,10 +373,10 @@ struct PaintEditor: View {
 
     @ViewBuilder
     private var gradientEditor: some View {
-        GradientBar(gradient: gradientBinding, selectedID: activeSelectedStopID)
+        GradientBar(gradient: gradientBinding, selectedID: stopSelection)
             .frame(height: 26)
         HStack {
-            Picker("Gradient stop", selection: activeSelectedStopID) {
+            Picker("Gradient stop", selection: stopSelection) {
                 ForEach(Array(gradientBinding.wrappedValue.sortedStops.enumerated()), id: \.element.id) { index, stop in
                     Text("Stop \(index + 1) · \(stop.position.formatted(.percent.precision(.fractionLength(0))))")
                         .tag(Optional(stop.id))
@@ -352,10 +388,24 @@ struct PaintEditor: View {
         }
 
         // Selected-stop controls
-        if let id = activeSelectedStopID.wrappedValue,
+        if let id = stopSelection.wrappedValue,
            let idx = gradientBinding.wrappedValue.stops.firstIndex(where: { $0.id == id }) {
             HStack(spacing: 8) {
                 ColorWell(label: "Color", color: stopColorBinding(idx), supportsOpacity: supportsOpacity, showsDesignLanguageLink: showsDesignLanguageLink)
+                ColorLinkMenu(label: stopLabel(id), linkedID: gradientBinding.wrappedValue.stops[safe: idx]?.colorLink,
+                              link: { linkID, color in
+                                  var g = gradientBinding.wrappedValue
+                                  guard g.stops.indices.contains(idx) else { return }
+                                  g.stops[idx].colorLink = linkID
+                                  g.stops[idx].color = color
+                                  gradientBinding.wrappedValue = g
+                              },
+                              unlink: {
+                                  var g = gradientBinding.wrappedValue
+                                  guard g.stops.indices.contains(idx) else { return }
+                                  g.stops[idx].colorLink = nil
+                                  gradientBinding.wrappedValue = g
+                              })
                 Button {
                     deleteStop(id)
                 } label: { Image(systemName: "trash") }
@@ -447,6 +497,20 @@ struct PaintEditor: View {
         )
     }
 
+    /// The stop the gradient controls show. `validateSelectedStop` repairs the
+    /// stored selection only after a render, so without this the Picker draws
+    /// once with no matching tag (Xcode: 'the selection "nil" is invalid') every
+    /// time a gradient editor is created or its paint changes.
+    private var stopSelection: Binding<UUID?> {
+        Binding(
+            get: {
+                let stops = gradientBinding.wrappedValue.sortedStops
+                let id = activeSelectedStopID.wrappedValue
+                return stops.contains { $0.id == id } ? id : stops.first?.id
+            },
+            set: { activeSelectedStopID.wrappedValue = $0 })
+    }
+
     private var activeSelectedStopID: Binding<UUID?> {
         Binding(
             get: { selectedGradientStopID?.wrappedValue ?? localSelectedStopID },
@@ -480,9 +544,17 @@ struct PaintEditor: View {
     private func stopColorBinding(_ i: Int) -> Binding<RGBAColor> {
         Binding(
             get: { gradientBinding.wrappedValue.stops[safe: i]?.color ?? .white },
-            set: { c in var g = gradientBinding.wrappedValue; guard g.stops.indices.contains(i) else { return }
-                g.stops[i].color = c; gradientBinding.wrappedValue = g }
+            set: { c in var g = gradientBinding.wrappedValue
+                // A real color change replaces the link; an unchanged write keeps it.
+                g.setColor(c, ofStopAt: i)
+                if g != gradientBinding.wrappedValue { gradientBinding.wrappedValue = g } }
         )
+    }
+
+    /// "Stop 2", numbered in draw order like the stop picker.
+    private func stopLabel(_ id: UUID) -> String {
+        let n = (gradientBinding.wrappedValue.sortedStops.firstIndex { $0.id == id } ?? 0) + 1
+        return "Stop \(n)"
     }
     private func stopPositionBinding(_ i: Int) -> Binding<Double> {
         Binding(
@@ -1039,6 +1111,57 @@ private struct PersistentPaintPopover<Content: View>: NSViewRepresentable {
         }
         if let w = anchorWindow, let fr = w.firstResponder, fr !== w, !(fr is NSView) {
             w.makeFirstResponder(nil)
+        }
+    }
+}
+
+/// The link control beside a gradient stop, mesh point or mesh base color: link
+/// it to a saved solid (it then follows that color in every mode) or unlink it.
+/// Mirrors the Inspector's fill link menu.
+struct ColorLinkMenu: View {
+    /// What the color belongs to, for VoiceOver and the tooltip ("Stop 1").
+    let label: String
+    let linkedID: UUID?
+    let link: (UUID, RGBAColor) -> Void
+    let unlink: () -> Void
+
+    var body: some View {
+        let language = PanelHub.shared.activeDocument?.model.designLanguage
+        let options = (language?.savedColorChoices(in: nil) ?? [])
+            .sorted { $0.asset.name.localizedStandardCompare($1.asset.name) == .orderedAscending }
+        let linkedName = linkedID.flatMap { id in options.first { $0.asset.id == id } }
+            .map { $0.asset.name.isEmpty ? "Unnamed swatch" : $0.asset.name }
+        if linkedID != nil || !options.isEmpty {
+            Menu {
+                ForEach(options, id: \.asset.id) { option in
+                    let name = option.asset.name.isEmpty ? "Unnamed swatch" : option.asset.name
+                    Button {
+                        link(option.asset.id, option.color)
+                    } label: {
+                        if option.asset.id == linkedID { Label(name, systemImage: "checkmark") }
+                        else { Text(name) }
+                    }
+                }
+                if linkedID != nil {
+                    Divider()
+                    Button("Unlink \(label) Color", action: unlink)
+                }
+            } label: {
+                if linkedID != nil {
+                    Label(linkedName ?? "Missing color", systemImage: linkedName == nil ? "exclamationmark.triangle" : "link")
+                        .lineLimit(1)
+                } else {
+                    Image(systemName: "link")
+                }
+            }
+            .font(.caption)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel(linkedID == nil ? "Link \(label) color"
+                                : "\(label) color linked to \(linkedName ?? "a missing color")")
+            .help(linkedID == nil ? "Link \(label.lowercased()) to a saved color"
+                  : "Follows \(linkedName ?? "a missing color") in every color mode. Editing the color unlinks it.")
         }
     }
 }

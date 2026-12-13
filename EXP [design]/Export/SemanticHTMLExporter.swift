@@ -1683,9 +1683,16 @@ private struct CSSWriter {
         switch pattern { case .solid: return "solid"; case .dashed: return "dashed"; case .dotted: return "dotted" }
     }
 
+    /// The artboard variable for a saved solid a mesh color links to, when this
+    /// artboard declares it with the same value the canvas drew.
+    private func linkedColorVariable(_ id: UUID, _ resolved: RGBAColor) -> String? {
+        guard effectiveLinkedPaints[id] == .solid(resolved), let name = linkedVariables[id] else { return nil }
+        return "var(--\(name), \(colorFallback(resolved)))"
+    }
+
     private func paint(_ value: Paint, size: CGSize = CGSize(width: 1,height: 1), linkedID: UUID? = nil) -> String {
         if let mesh = value.meshValue {
-            return "\((try? mesh.cssBackground(size: size)) ?? "none"); --exp-mesh-v1: \"\((try? mesh.metadata()) ?? "")\""
+            return "\((try? mesh.cssBackground(size: size, reference: linkedColorVariable)) ?? "none"); --exp-mesh-v1: \"\((try? mesh.metadata()) ?? "")\""
         }
 
         if let linkedID {
@@ -1707,7 +1714,7 @@ private struct CSSWriter {
         switch value {
         case .solid(let c):
             return color(c)
-        case .mesh(let m): return (try? m.cssBackground(size: size)) ?? "none"
+        case .mesh(let m): return (try? m.cssBackground(size: size, reference: linkedColorVariable)) ?? "none"
         case .pattern(let ref):
             // FEAT-062 Stage A — the pattern's own declared fallback, so every
             // export surface degrades to the same colour the canvas paints.
@@ -1721,7 +1728,7 @@ private struct CSSWriter {
             // this is byte-for-byte the previous output.
             let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
             let stops = gradient.cssStopPositions(in: rect).map {
-                "\(color($0.color)) \(number($0.position * 100))%"
+                "\(color($0.color, linkedID: $0.link)) \(number($0.position * 100))%"
             }.joined(separator: ", ")
             switch gradient.kind {
             case .linear: return "linear-gradient(\(number(cssGradientAngle(gradient.angle)))deg, \(stops))"

@@ -86,7 +86,8 @@ struct ArtboardNotesOverlay: View {
                         DLColorModePicker(language: language, artboard: artboard, page: page, inArtboardHeader: true) {
                             $0.sendToCanvas()
                         }
-                        .frame(width: DLArtboardModeHeader.width, alignment: .leading)
+                        .frame(width: DLArtboardModeHeader.width(artboard, language: language, page: page),
+                               alignment: .leading)
                         .offset(x: anchor.x, y: anchor.y - 2)
                     }
 
