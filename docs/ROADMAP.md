@@ -3735,6 +3735,11 @@ font import → Phase 9, shadows → Phase 10._
 
 ## Progress Log
 
+- **2026-12-16 — v3 component sync discovery.** See [v3 plan](COMPONENT-SYNC-v3.md).
+  Next on codex/v3-component-sync is the read-only FEAT-100/083 fixture test.
+  Manifest baseline passed 16 assertions and token sync passed 19 checks.
+  Hosted review and pricing remain proposals. Keep main available for 2.9.x.
+
 - **2026-12-13 — close EXP [design] v2.9.2/build 22.**
   The owner confirmed that the in-app update from v2.9.1 to v2.9.2 succeeded.
   The release checklist is complete.
