@@ -15,7 +15,7 @@
     "test:teams:contracts": "node --test tests/teams-contract.test.mjs tests/teams-render.test.mjs tests/team-inbox.test.mjs"
   },
   "dependencies": {
-    "better-auth": "1.7.10",
+    "better-auth": "1.7.32",
     "pg": "^8.16.3",
     "sharp": "0.35.5"
   }

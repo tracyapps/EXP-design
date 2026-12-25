@@ -200,7 +200,7 @@ No account auth, hosted database, Discord invite or ticket backend is provisione
 
 Account routes are implemented locally at `/account`, `/account/profile` and
 `/account/preferences`, with `/api/account` as the only public auth action endpoint.
-No account link is advertised in the homepage navigation yet. Better Auth 1.7.10
+No account link is advertised in the homepage navigation yet. Better Auth 1.7.32
 is pinned at the repository root; there is no raw `/api/auth/*` catchall.
 
 Review/apply `migrations/003_free_accounts.sql` before starting a configured auth

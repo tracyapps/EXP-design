@@ -3735,6 +3735,12 @@ font import → Phase 9, shadows → Phase 10._
 
 ## Progress Log
 
+- **2026-12-25 — update Better Auth 1.7.10 → 1.7.32 (website accounts).**
+  Owner approved the update and publishing it. Library and lockfile only: no
+  account code, settings or database changes. `npm run test:accounts` passes
+  before and after (118 tests, disposable PostgreSQL). Not covered by those
+  tests: a real emailed code on the live site. To undo: revert this commit.
+
 - **2026-12-13 — close EXP [design] v2.9.2/build 22.**
   The owner confirmed that the in-app update from v2.9.1 to v2.9.2 succeeded.
   The release checklist is complete.

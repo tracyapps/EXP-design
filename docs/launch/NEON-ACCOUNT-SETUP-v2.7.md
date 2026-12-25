@@ -35,7 +35,7 @@ installing an integration or changing the app's authentication architecture.
 | Vercel website | Production redeployed at source `13317af` with restricted per-purpose database connections; see dated receipt. |
 | Account pages / API | In source: `/account`, `/account/profile`, `/account/preferences`, `/account/beta`, `/account/pro`; `/api/account`. Existing SPA rewrites cover these pages; `/api/*` is excluded from SPA rewrite. No separate membership plugin required. |
 | Database | Existing EXPdesign production, Ohio; account/interest databases and required schemas present. Restricted application logins verified. Isolate any future Preview testing. |
-| Authentication | Pinned Better Auth 1.7.10: private database sessions and single-use email codes. No separate hosted auth subscription required. |
+| Authentication | Pinned Better Auth 1.7.32: private database sessions and single-use email codes. No separate hosted auth subscription required. |
 | Sign-in mail | Verify a sender domain/address and API key in Resend. Owner accepted actual email-code signup; sender kept unchanged. Full provider failure/delivery lifecycle remains open. |
 | Vercel settings | Connector env access was denied; authenticated dashboard access was available. Updated only two Production database Secrets; new news/ticket flags remain false. |
 | Public discovery | Account links are inside the account area. Main public navigation has no new account CTA. Add/review that only when the hosted flow is ready. |
