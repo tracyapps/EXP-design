@@ -11,6 +11,7 @@ import { newsActions, handleNews } from './news.js';
 import { ticketActions, handleTickets } from './tickets.js';
 import { avatarActions,handleAvatar,privateAvatar } from './avatar.js';
 import { engagementActions, handleEngagement } from './engagement.js';
+import { designTeamActions, handleDesignTeams, ownsDesignTeam } from './design-teams.js';
 
 export const accountConsentVersion = 'free-account-v1';
 const privateHeaders = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
@@ -24,7 +25,8 @@ const text = (value, max, required = false) => typeof value === 'string' && valu
 // Established library owns challenges, atomic OTP consumption, sessions and CSRF.
 // The single public endpoint does not expose password/OAuth/admin/plugin routes.
 export function createAccountService({ pool, origin, secret, sendOTP, registrationEnabled = true, betaEnabled = false,
-  interestStore = null, teamResearchStore = null, proLinkEnabled = false, communityEnabled = false, newsEnabled = false, ticketsEnabled = false, ticketMailEnabled = false, engagementEnabled = false }) {
+  interestStore = null, teamResearchStore = null, proLinkEnabled = false, communityEnabled = false, newsEnabled = false, ticketsEnabled = false, ticketMailEnabled = false, engagementEnabled = false,
+  designTeamsEnabled = false, sendInvitations = async () => { throw new Error('Team mail unavailable'); } }) {
   const delivery = new AsyncLocalStorage();
   const auth = betterAuth({
     appName: 'EXP [design]', baseURL: origin, basePath: '/api/auth', secret,
@@ -112,13 +114,13 @@ export function createAccountService({ pool, origin, secret, sendOTP, registrati
         if ((size>12288 && !['save-avatar','save-community'].includes(action)) || (size > 4096 && !['create-ticket','reply-ticket','save-avatar','save-community','submit-member-feedback'].includes(action))) return json({ error: 'Request is too large.' }, 413);
       }
       const allowed = {
-        ...teamResearchActions, ...engagementActions, ...avatarActions, ...betaActions, ...proActions, ...communityActions, ...newsActions, ...ticketActions, session: [], 'send-code': ['email'],
+        ...teamResearchActions, ...engagementActions, ...avatarActions, ...betaActions, ...proActions, ...communityActions, ...newsActions, ...ticketActions, ...designTeamActions, session: [], 'send-code': ['email'],
         'verify-code': ['email', 'otp', 'intent', 'name', 'accountConsent', 'consentVersion'],
         'save-profile': ['name', 'bio', 'link'], 'save-preferences': ['largeText'],
         'sign-out': [], 'sign-out-all': [], 'delete-account': ['confirmation']
       };
       if (typeof action !== 'string' || !Object.hasOwn(allowed, action) || Object.keys(body).some(k => k !== 'action' && !allowed[action].includes(k))) return json({ error: 'Invalid account action or field.' }, 400);
-      if (Object.hasOwn(teamResearchActions,action) || Object.hasOwn(engagementActions,action) || Object.hasOwn(avatarActions,action) || Object.hasOwn(betaActions, action) || Object.hasOwn(proActions, action) || Object.hasOwn(communityActions, action) || Object.hasOwn(newsActions, action) || Object.hasOwn(ticketActions, action)) {
+      if (Object.hasOwn(teamResearchActions,action) || Object.hasOwn(engagementActions,action) || Object.hasOwn(avatarActions,action) || Object.hasOwn(betaActions, action) || Object.hasOwn(proActions, action) || Object.hasOwn(communityActions, action) || Object.hasOwn(newsActions, action) || Object.hasOwn(ticketActions, action) || Object.hasOwn(designTeamActions, action)) {
         // Same database-backed auth/abuse checks as the existing account actions.
         const session = await auth.handler(new Request(`${origin}/api/auth/get-session`, { headers: request.headers }));
         const member = (await session.json().catch(() => null))?.user;
@@ -126,7 +128,9 @@ export function createAccountService({ pool, origin, secret, sendOTP, registrati
         for (const cookie of session.headers.getSetCookie()) headers.append('set-cookie', cookie);
         if (!session.ok) return json({ error: session.status === 429 ? 'Please wait before trying again.' : 'Account service is unavailable. Please try later.' }, session.status, headers);
         if (!member?.id || member.emailVerified !== true) return json({ error: 'Please sign in again.' }, 401, headers);
-        const response = Object.hasOwn(teamResearchActions,action)
+        const response = Object.hasOwn(designTeamActions, action)
+          ? await handleDesignTeams({ pool, user: member, body, enabled: designTeamsEnabled, sendInvitations })
+          : Object.hasOwn(teamResearchActions,action)
           ? await handleTeamResearch({user:member,body,store:teamResearchStore})
           : Object.hasOwn(engagementActions,action)
           ? await handleEngagement({pool,userId:member.id,body,enabled:engagementEnabled})
@@ -168,6 +172,9 @@ export function createAccountService({ pool, origin, secret, sendOTP, registrati
         path = '/update-user'; payload = { largeText: body.largeText };
       } else if (action === 'delete-account') {
         if (body.confirmation !== 'DELETE') return json({ error: 'Type DELETE to confirm.' }, 400);
+        const current = await auth.handler(new Request(`${origin}/api/auth/get-session`, { headers: request.headers }));
+        const member = current.ok ? (await current.json().catch(() => null))?.user : null;
+        if (member?.id && await ownsDesignTeam(pool, member.id)) return json({ error: 'You own a design team. Close it in Your teams first, so your teammates don’t lose it by surprise.' }, 409);
         path = '/delete-user'; payload = {};
       } else { path = action === 'sign-out-all' ? '/revoke-sessions' : '/sign-out'; payload = {}; }
 
@@ -191,7 +198,7 @@ export function createAccountService({ pool, origin, secret, sendOTP, registrati
       if (action === 'session') {
         const user = result?.user;
         // Never return bearer/session tokens, IPs or user-agent details to JS.
-        return json({ ok: true, registrationOpen: registrationEnabled, engagementOpen: engagementEnabled, user: user ? { id: user.id, email: user.email, name: user.name,
+        return json({ ok: true, registrationOpen: registrationEnabled, engagementOpen: engagementEnabled, designTeamsOpen: designTeamsEnabled, user: user ? { id: user.id, email: user.email, name: user.name,
           bio: user.bio || '', link: user.link || '', largeText: user.largeText === true,
           canReviewTeamResearch:canReviewTeamResearch(user),
           avatar:privateAvatar(user.image), profileVisibility: 'private' } : null }, 200, outputHeaders);

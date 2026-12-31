@@ -17,7 +17,7 @@ export async function startFixture() {
   const databaseURL = process.env.EXP_A11Y_DATABASE_URL;
   if (!databaseURL || !new URL(databaseURL).searchParams.get('host')?.startsWith('/tmp/exp-a11y-pg.') || process.env.NODE_ENV === 'production') throw Error('Disposable accessibility runner required');
   const pool = new pg.Pool({ connectionString: databaseURL });
-  for (const name of ['001_pro_interest.sql', '002_pro_interest_erasure.sql', '003_free_accounts.sql', '005_member_beta.sql', '006_account_pro_link.sql', '007_community_profiles.sql', '008_news_and_tickets.sql', '009_ticket_mail_and_retention.sql', '010_member_engagement.sql', '011_owner_community_handle.sql', '012_community_photos.sql']) {
+  for (const name of ['001_pro_interest.sql', '002_pro_interest_erasure.sql', '003_free_accounts.sql', '005_member_beta.sql', '006_account_pro_link.sql', '007_community_profiles.sql', '008_news_and_tickets.sql', '009_ticket_mail_and_retention.sql', '010_member_engagement.sql', '011_owner_community_handle.sql', '012_community_photos.sql', '015_design_teams.sql']) {
     await pool.query(await readFile(new URL(`../../../migrations/${name}`, import.meta.url), 'utf8'));
   }
   const mail = [], errors = [], dist = path.resolve(fileURLToPath(new URL('../../dist/', import.meta.url)));
@@ -47,7 +47,8 @@ export async function startFixture() {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const origin = `http://127.0.0.1:${server.address().port}`;
   const service = createAccountService({ pool, origin, secret: randomBytes(32).toString('hex'), betaEnabled: true, engagementEnabled: true,
-    interestStore: createInterestStore(pool), proLinkEnabled: true, communityEnabled:true, newsEnabled:true, ticketsEnabled:true, ticketMailEnabled:true, sendOTP: async item => { mail.push({ kind: 'account', ...item }); } });
+    interestStore: createInterestStore(pool), proLinkEnabled: true, communityEnabled:true, newsEnabled:true, ticketsEnabled:true, ticketMailEnabled:true, designTeamsEnabled:true,
+    sendInvitations: async mails => { for (const item of mails) mail.push({ kind: 'team-invitation', ...item }); }, sendOTP: async item => { mail.push({ kind: 'account', ...item }); } });
   account = createAccountNodeHandler({ handle: service.handle, origin, env: {} });
   people = createAccountNodeHandler({ handle:createPublicProfileHandler({pool,enabled:true}), origin, env:{} });
   const interest = createInterestHandlers({ env: { PRO_INTEREST_ENABLED: 'true', EXP_INTEREST_DATABASE_URL: databaseURL,

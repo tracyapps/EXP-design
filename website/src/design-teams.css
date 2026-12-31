@@ -1,0 +1,64 @@
+/* Team screens. Colors come from the account area's own tokens. */
+.account-page.account-page-wide { width: min(calc(100% - var(--site-gutter) * 2), 1040px); }
+.design-teams { overflow-wrap: anywhere; }
+.design-teams h1 { margin-top: 8px; width: fit-content; max-width: 100%; }
+.design-teams h1:focus { outline: 3px solid var(--accent); outline-offset: 6px; border-radius: 4px; }
+.design-teams .account-status { margin: 0 0 16px; font-weight: 600; }
+.design-teams .design-team-status:not(:empty) { padding: 12px 16px; border: 2px solid var(--accent); border-radius: 8px; }
+.design-teams :is(.design-team-back, .design-team-help, .design-team-actions) :is(a, .design-team-link) { display: inline-flex; align-items: center; min-height: 44px; }
+.design-team-back { margin: 0; }
+
+.design-team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 0 24px; align-items: start; }
+.design-teams .account-card { display: flex; flex-direction: column; gap: 18px; }
+.design-teams .account-card :is(h2, h3, p) { margin: 0; }
+.design-teams .account-card h3 { font-size: 1.1em; }
+.design-teams .account-card button:not(.design-team-link) { align-self: flex-start; }
+.design-team-important { border: 2px solid var(--text-primary); }
+
+.design-teams ul { list-style: none; margin: 0; padding: 0; }
+.design-team-points { display: flex; flex-direction: column; gap: 12px; line-height: 1.6; }
+.design-team-points li { display: flex; gap: 12px; }
+.design-team-points li > [aria-hidden] { color: var(--accent); font-weight: 700; }
+
+.design-team-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }
+.design-team-people li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 14px 0; }
+.design-team-people li + li { border-top: 1px solid var(--hairline); }
+.design-team-people .design-team-name { flex: 1 1 200px; min-height: 44px; align-content: center; }
+.design-team-who, .design-team-role { display: flex; flex-direction: column; flex: 1 1 220px; min-width: 0; line-height: 1.5; }
+.design-team-role { flex-grow: .6; }
+.design-team-who > span, .design-team-role > span, .design-team-hint, .design-team-choice-does { color: var(--text-secondary); font-size: .94em; line-height: 1.5; }
+.design-team-actions { display: flex; gap: 16px; flex: 0 0 auto; min-width: 140px; justify-content: flex-end; }
+.design-team-waiting { border: 2px dotted var(--text-secondary); border-radius: 10px; padding-inline: 16px !important; }
+.account-page .design-team-link { min-height: 44px; padding: 0; border: 0; background: none; color: var(--text-primary); text-decoration: underline; text-underline-offset: 4px; }
+
+.design-team-field { display: flex; flex-direction: column; gap: 6px; }
+.design-team-field > label, .design-team-field > [role=status] { font-weight: 600; }
+.design-teams .account-card fieldset { gap: 10px; }
+.design-teams .account-card legend { font-size: 1.05em; margin-bottom: 10px; padding: 0; }
+.design-teams .account-card legend span { font-weight: 400; color: var(--text-secondary); }
+.design-team-levels > legend { font-size: 1.2em; }
+.design-team-levels > fieldset + fieldset { margin-top: 16px; }
+.design-team-choice { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--text-secondary); border-radius: 8px; cursor: pointer; }
+.design-team-choice:has(input[type=radio]:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.design-team-choice > span { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.design-team-choice-name { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.design-team-switch { border: 0; padding: 18px 0 0; border-top: 1px solid var(--hairline); border-radius: 0; }
+.design-teams .design-team-total { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding-top: 18px; border-top: 1px solid var(--hairline); font-size: 1.15em; color: var(--text-primary); }
+
+.account-page .design-team-error { margin: 16px 0; padding: 12px; border: 2px solid currentColor; border-radius: 6px; color: var(--text-primary); font-weight: 600; }
+.account-page .design-team-error:empty { display: contents; }
+
+.design-team-links { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.design-team-help { display: flex; flex-direction: column; gap: 12px; }
+.account-page .design-team-help > button { display: inline-flex; align-items: center; gap: 8px; text-align: left; }
+.design-team-help > button svg { flex: none; }
+.design-team-message:not([hidden]) { display: flex; flex-direction: column; gap: 14px; padding-top: 6px; }
+.design-team-letter { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--text-secondary); border-radius: 8px; background: var(--surface-window); }
+.design-teams .design-team-letter p { color: var(--text-primary); }
+.design-team-message > [role=status] { font-weight: 600; }
+
+.design-team-buttons { display: flex; flex-wrap: wrap; gap: 10px; padding: 16px !important; border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-window); }
+.design-team-buttons li { padding: 8px 14px; border: 1px solid var(--text-secondary); border-radius: 8px; font-weight: 600; }
+.design-teams .account-options { margin-top: 24px; align-items: center; }
+.design-teams .account-card .account-options { margin: 0; }
+.account-page .design-team-button { display: inline-flex; align-items: center; min-height: 48px; padding: 12px 18px; border: 1px solid var(--text-primary); border-radius: 6px; color: var(--text-primary); text-decoration: none; }

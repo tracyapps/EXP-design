@@ -331,7 +331,7 @@ test('reviewed migration matches the pinned auth schema', async () => {
 });
 test('anonymous session has no profile; private routes require authentication', async () => {
   const result = await call();
-  assert.deepEqual(result.body, { ok: true, registrationOpen: true, engagementOpen: true, user: null });
+  assert.deepEqual(result.body, { ok: true, registrationOpen: true, engagementOpen: true, designTeamsOpen: false, user: null });
   assert.equal(result.headers.get('cache-control'), 'no-store');
   assert.equal((await call({ action: 'save-profile', name: 'Nobody', bio: '', link: '' })).status, 401);
 });
@@ -622,7 +622,7 @@ test('Node adapter works over HTTP and overwrites spoofed IP/host headers', asyn
   try {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/account`, { headers: { origin, 'x-exp-client-ip': 'evil' } });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, registrationOpen: true, engagementOpen: true, user: null });
+    assert.deepEqual(await response.json(), { ok: true, registrationOpen: true, engagementOpen: true, designTeamsOpen: false, user: null });
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 test('paused registration still permits existing-member access, logout and deletion', async () => {

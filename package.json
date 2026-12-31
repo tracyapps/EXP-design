@@ -9,6 +9,7 @@
     "jobs:accounts": "node scripts/run_account_jobs.mjs",
     "preview:accounts": "bash scripts/verify_accounts.sh --preview",
     "test:a11y": "node scripts/a11y/run.mjs",
+    "test:a11y:teams": "EXP_A11Y_SCRIPT=teams EXP_A11Y_OUTPUT=\"$PWD/output/a11y/teams\" bash scripts/a11y/web.sh",
     "test:usage": "bash scripts/verify_usage_metrics.sh",
     "test:teams": "bash scripts/verify_team_research.sh",
     "preview:teams": "bash scripts/verify_team_research.sh --preview",

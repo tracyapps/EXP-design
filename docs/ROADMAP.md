@@ -3735,6 +3735,12 @@ font import → Phase 9, shadows → Phase 10._
 
 ## Progress Log
 
+- **2026-12-31 — design teams on the website, first slice (FEAT-086).** Start a
+  team, invite, set what each person can do, remove, leave and close. Branch
+  only, off by default, no payment, no live database change. The Mac app does
+  not read these levels yet. Details, checks and what was not verified:
+  `docs/launch/DESIGN-TEAMS-WEBSITE.md`.
+
 - **2026-12-25 — update Better Auth 1.7.10 → 1.7.32 (website accounts).**
   Owner approved the update and publishing it. Library and lockfile only: no
   account code, settings or database changes. `npm run test:accounts` passes

@@ -6,6 +6,7 @@ import { createAccountService } from './service.js';
 import { interestConfiguration } from '../interest/handlers.js';
 import { configuredStore } from '../interest/store.js';
 import { createPublicProfileHandler } from './community.js';
+import { createInvitationMailer } from './design-teams.js';
 
 export function accountConfiguration(env) {
   const origin = env.ACCOUNT_PUBLIC_ORIGIN;
@@ -82,6 +83,8 @@ export default async function accountEndpoint(request, response) {
       newsEnabled: env.ACCOUNT_NEWS_ENABLED === 'true', ticketsEnabled: env.ACCOUNT_TICKETS_ENABLED === 'true',
       ticketMailEnabled: env.ACCOUNT_TICKET_MAIL_ENABLED === 'true',
       engagementEnabled: env.ACCOUNT_ENGAGEMENT_ENABLED === 'true',
+      designTeamsEnabled: env.ACCOUNT_DESIGN_TEAMS_ENABLED === 'true',
+      sendInvitations: createInvitationMailer({ apiKey: env.RESEND_API_KEY, from: env.SIGNUP_FROM_EMAIL, origin: config.origin }),
       betaEnabled: env.ACCOUNT_BETA_ENABLED === 'true', async sendOTP({ email, otp }) {
       if (!env.RESEND_API_KEY || !env.SIGNUP_FROM_EMAIL) throw new Error('Account mail unavailable');
       const result = await fetch('https://api.resend.com/emails', { method: 'POST',

@@ -10,6 +10,7 @@ import accountRequest from './account-request.js';
 import {useAccountSession} from './AccountSession.jsx';
 import ProfilePhoto from './ProfilePhoto.jsx';
 import AccountEngagement from './AccountEngagement.jsx';
+import DesignTeams from './DesignTeams.jsx';
 import { incomingReferral, withReferral } from './engagement-links.js';
 
 
@@ -91,11 +92,15 @@ export default function AccountPage({ path }) {
     catch (error) { setCreditState('retry'); setMessage(`Your account is ready, but signup credit was not saved: ${error.message}`); }
     finally { setBusy(false); }
   }
+  const teamPath = path === '/account/teams' || path.startsWith('/account/teams/'), joining = path === '/account/teams/join';
+  if (teamPath && ready && user) return <section className={`account-page account-page-wide${user.largeText ? ' account-large-text' : ''}`} aria-labelledby="account-title">
+    <DesignTeams key={user.id} headingRef={headingRef} onSignedOut={() => { receive(null); setSent(false); setMessage('Please sign in again.'); window.requestAnimationFrame(() => headingRef.current?.focus()); }} />
+  </section>;
   const section = path === '/account/team-research' ? 'team-research' : path === '/account/feedback' ? 'feedback' : path === '/account/share' ? 'share' : path === '/account/profile' ? 'profile' : path === '/account/preferences' ? 'preferences' : path === '/account/beta' ? 'beta' : path === '/account/pro' ? 'pro' : path === '/account/community' ? 'community' : path === '/account/tickets' ? 'tickets' : path === '/account/support' ? 'support' : 'home';
   return <section className={`account-page${user?.largeText ? ' account-large-text' : ''}`} aria-labelledby="account-title">
     <p className="section-label">EXP [design] · free account</p>
-    <h1 id="account-title" tabIndex={-1} ref={headingRef}>{user ? section === 'team-research' ? 'team research.' : section === 'profile' ? 'Your private profile.' : section === 'preferences' ? 'Your preferences.' : section === 'feedback' ? 'Your feedback and feature ideas.' : section === 'share' ? 'Share EXP.' : section === 'beta' ? 'Help shape EXP.' : section === 'pro' ? 'Your Pro interest.' : section === 'community' ? 'Your community profile.' : section === 'tickets' ? 'Your private tickets.' : section === 'support' ? 'EXP support inbox.' : `Hello, ${user.name}.` : 'A place for you.'}</h1>
-    <p className="account-lead">{user ? 'Your account details stay private. You choose whether to publish a separate community profile.' : 'An optional account, separate from your design files. The editor and shipped exports stay free to use without signing in.'}</p>
+    <h1 id="account-title" tabIndex={-1} ref={headingRef}>{user ? section === 'team-research' ? 'team research.' : section === 'profile' ? 'Your private profile.' : section === 'preferences' ? 'Your preferences.' : section === 'feedback' ? 'Your feedback and feature ideas.' : section === 'share' ? 'Share EXP.' : section === 'beta' ? 'Help shape EXP.' : section === 'pro' ? 'Your Pro interest.' : section === 'community' ? 'Your community profile.' : section === 'tickets' ? 'Your private tickets.' : section === 'support' ? 'EXP support inbox.' : `Hello, ${user.name}.` : joining ? 'You’re invited to a team.' : 'A place for you.'}</h1>
+    <p className="account-lead">{user ? 'Your account details stay private. You choose whether to publish a separate community profile.' : joining ? 'Sign in with the email address that got the invitation, or make a free account with it. You never pay to be on a team.' : 'An optional account, separate from your design files. The editor and shipped exports stay free to use without signing in.'}</p>
     {!user && <p><a href="/accounts">What is a free EXP account?</a> A private profile, preferences and a place for feedback. Settings sync is a future idea, not available today.</p>}
     <p className="account-status" role="status">{message}</p>
     {!user && proToken && <p>Sign in with the email used for Pro interest, then choose whether to connect that record. Signing in does not subscribe you. Reopen the email link if this page is reloaded.</p>}
@@ -146,6 +151,7 @@ export default function AccountPage({ path }) {
         <a href="/account/community" aria-current={section === 'community' ? 'page' : undefined}>Community profile</a>
         <a href="/news">News & updates</a>
         <a href="/account/tickets" aria-current={section === 'tickets' ? 'page' : undefined}>My tickets</a>
+        {session.designTeamsOpen && <a href="/account/teams">Your teams</a>}
         {user.canReviewTeamResearch && <a href="/account/team-research" aria-current={section === 'team-research' ? 'page' : undefined}>Team research</a>}
       </nav>
       {section === 'home' && <div className="account-card">
@@ -193,7 +199,7 @@ export default function AccountPage({ path }) {
         <button type="button" disabled={busy} onClick={() => act({ action: 'sign-out-all' }, 'Signed out everywhere.')}>Sign out everywhere</button>
       </div>
       {section === 'preferences' && <details className="account-card account-delete"><summary>Delete this free account</summary>
-        <p>This removes your live account, private profile, account preferences, beta choices, private feedback and testimonial permission, your share link/action history, signup credit, Pro account connection, community draft/public profile, associated community reports, development-news permission, ticket email choice and queued alerts, your authored tickets and all their replies, support grants and sessions. Replies you wrote as support on other members’ tickets remain with those threads without your account ID. It does not remove local design files, separate release/Pro list permissions, sent email, provider logs or backups.</p>
+        <p>This removes your live account, private profile, your place on any design teams, account preferences, beta choices, private feedback and testimonial permission, your share link/action history, signup credit, Pro account connection, community draft/public profile, associated community reports, development-news permission, ticket email choice and queued alerts, your authored tickets and all their replies, support grants and sessions. Replies you wrote as support on other members’ tickets remain with those threads without your account ID. It does not remove local design files, separate release/Pro list permissions, sent email, provider logs or backups.</p>
         <p>Sign in with a fresh email code, then confirm within five minutes. This cannot be undone.</p>
         <form onSubmit={e => { e.preventDefault(); act({ action: 'delete-account', confirmation }, 'Your live free account has been deleted. Separate email permissions are unchanged.'); }}>
           <fieldset disabled={busy}><legend>Confirm account deletion</legend>
